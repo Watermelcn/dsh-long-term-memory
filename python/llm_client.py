@@ -99,7 +99,9 @@ def extract_facts(messages: list) -> list:
     if not lines:
         return []
     try:
-        raw = chat(EXTRACT_SYSTEM, "\n".join(lines), max_tokens=800)
+        # MiniMax-M3.1-Flash 的 thinking 会占用输出预算，800 常被 thinking 吃光
+        # 导致实际 content 为空。留足预算，抽取后再截断无关长文本。
+        raw = chat(EXTRACT_SYSTEM, "\n".join(lines), max_tokens=2500)
         data = json.loads(_strip_fence(raw))
     except Exception:
         return []
