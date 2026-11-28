@@ -69,9 +69,13 @@ window.__ModuleLoader__.load({
     }
 
     const token = (name, fallback) => 'var(--dsw-alias-' + name + ', ' + fallback + ')'
-    const clock = (ms) => {
-      if (!ms) return '--'
+    // 后端 status.lastIngestAt 是 Unix 秒（Python int(st_mtime)），JS Date 需要毫秒。
+    // 兼容：10 位秒乘 1000；13 位毫秒直接用。秒/毫秒错位会显示成 1970。
+    const clock = (sec) => {
+      if (!sec) return '--'
+      const ms = sec < 1e12 ? sec * 1000 : sec
       const d = new Date(ms)
+      if (isNaN(d.getTime())) return '--'
       const p = (n) => (n < 10 ? '0' : '') + String(n)
       return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
     }
