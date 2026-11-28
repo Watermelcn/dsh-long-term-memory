@@ -7,7 +7,7 @@
  * rebuilt from profile_get() on every refresh; no static prompt text.
  */
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -29,6 +29,7 @@ const DEFAULTS = {
   pythonPath: "",
   dbPath: DEFAULT_DB,
   provider: "onnx",
+  modelPath: "",                 // bge-m3 ONNX 模型目录；留空则自动探测（见 resolveModelDir）
   minScore: 0.55,
   topK: 5,
   profileMaxChars: 1200,
@@ -92,6 +93,19 @@ async function resolvePython(config) {
   throw new Error("找不到可用的 Python（请配置 pythonPath）");
 }
 
+/** 找 ONNX 模型目录：Config 指定 → 本仓库 python/models → 开发目录 mem0-poc/models。 */
+function resolveModelDir(config) {
+  if (config.modelPath) return config.modelPath;
+  const candidates = [
+    join(HERE, "python", "models", "bge-m3"),       // 自包含：放进仓库
+    resolve(HERE, "..", "mem0-poc", "models", "bge-m3"), // 开发/本机已下载
+  ];
+  for (const d of candidates) {
+    if (existsSync(join(d, "model.onnx"))) return d;
+  }
+  return null; // 让 Python 端按默认路径加载并给出可读错误
+}
+
 /** 调用 CLI：参数写入 UTF-8 临时文件，绕开 Windows 控制台 stdin 编码问题。 */
 async function callCli(ctx, config, command, args) {
   const python = await resolvePython(config);
@@ -121,6 +135,8 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_DB_PATH = dbPath;
     env.MEMORY_PROVIDER = config.provider;
     env.MEMORY_MIN_SCORE = String(config.minScore);
+    const modelDir = resolveModelDir(config);
+    if (modelDir) env.MEMORY_MODEL_DIR = modelDir;
     try {
       const { stdout } = await execFileAsync(python, [CLI, argFile], {
         env,
@@ -369,17 +385,24 @@ export function apply(ctx, config) {
   // 触发只做"加速信号"：turn/end 与 agent/status 把一次 checkpoint 合并到
   // debounce 秒后执行；真正的数据源是会话日志，watermark 用全局 seq，
   // 所以事件漏发/重发都不会重复抽取。定时兜底保证无人触发时也能推进。
+  // 阶段5：共享调度器句柄——详情页切开关后立即触发一次回填，
+  // 不必等下一次 turn/end 或 30 分钟定时兜底。
+  const runtime = { tick: null, lastTick: null };
+  // 阶段5 修复：autoIngest 检查放进 tick() 而非 effect 入口。
+  // 详情页 configEditor.edit 可能只原地更新 config、不重载插件；
+  // 入口 early-return 会让调度器永远注册不起来（本次开关失效的根因）。
   ctx.effect(() => {
-    if (!current().autoIngest) return () => {};
-
     let debounceTimer = null;
     let periodicTimer = null;
+    let bootTimer = null;
     let running = false;
 
     const tick = async () => {
       if (running) return;            // 串行：上一次没跑完就跳过本次
+      if (!current().autoIngest) return; // 开关关闭时什么都不做
       running = true;
       const cfg = current();
+      runtime.lastTick = { at: Date.now(), status: "running" };
       try {
         const report = await runCheckpoint(
           cfg,
@@ -395,17 +418,21 @@ export function apply(ctx, config) {
             }
           }
         );
+        runtime.lastTick = { at: Date.now(), status: "done", report };
         if (report.ingested || report.added || report.skipped) {
           log(`checkpoint: sessions=${report.sessions} ingested=${report.ingested} facts=${report.facts} added=${report.added} skipped=${report.skipped}`);
         }
       } catch (error) {
+        runtime.lastTick = { at: Date.now(), status: "error", error: String(error?.message ?? error) };
         warn("checkpoint 调度失败：" + String(error?.message ?? error));
       } finally {
         running = false;
       }
     };
+    runtime.tick = tick; // 暴露给配置面板 POST 后立即触发
 
     const schedule = () => {
+      if (!current().autoIngest) return;
       const secs = Math.max(2, Number(current().checkpointDebounceSeconds) || 20);
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => { debounceTimer = null; tick(); }, secs * 1000);
@@ -428,14 +455,15 @@ export function apply(ctx, config) {
     if (typeof periodicTimer?.unref === "function") periodicTimer.unref();
 
     // 启动后延迟跑一次首轮（让宿主完成启动再动日志）
-    const bootTimer = setTimeout(() => tick(), 15 * 1000);
+    bootTimer = setTimeout(() => tick(), 15 * 1000);
     if (typeof bootTimer?.unref === "function") bootTimer.unref();
 
-    log(`写入自动化已启用：interval=${mins}min debounce=${current().checkpointDebounceSeconds}s`);
+    log(`写入自动化调度器已注册：autoIngest=${current().autoIngest} interval=${mins}min debounce=${current().checkpointDebounceSeconds}s`);
     return () => {
+      runtime.tick = null;
       if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
       if (periodicTimer) { clearInterval(periodicTimer); periodicTimer = null; }
-      if (bootTimer) { clearTimeout(bootTimer); }
+      if (bootTimer) clearTimeout(bootTimer);
     };
   }, "long-term-memory: auto ingest scheduler");
 
@@ -471,6 +499,7 @@ export function apply(ctx, config) {
                 snapshots: result.snapshots ?? 0,
                 recent: Array.isArray(result.recent) ? result.recent : [],
                 lastIngestAt: result.lastIngestAt ?? null,
+                lastTick: runtime.lastTick ?? null,
               });
               return;
             }
@@ -501,6 +530,12 @@ export function apply(ctx, config) {
               }
               await editor.edit(entry, (cur) => ({ ...(cur ?? {}), autoIngest: value }));
               send(res, { ok: true, autoIngest: value, restarting: true });
+              // 阶段5：开启后立即触发一次回填，不必等 turn/end 或定时兜底。
+              // 延迟 2s 让配置写入/插件重载稳定；若实例被重载，旧 tick 会被 dispose，
+              // 新实例的 bootTimer 也会在 15s 内自行跑首轮，双保险。
+              if (value === true && typeof runtime.tick === "function") {
+                setTimeout(() => { try { runtime.tick?.(); } catch { /* 已 dispose */ } }, 2000).unref?.();
+              }
               return;
             }
             res.statusCode = 405;

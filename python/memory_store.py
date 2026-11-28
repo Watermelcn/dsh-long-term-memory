@@ -1,0 +1,437 @@
+"""阶段 1 PoC：本地长期记忆库。
+
+组成：SQLite 存储 + bge-m3 embedding（onnx / ollama 可切换）+ numpy 暴力检索
+      + 写入时去重分档（>0.95 / 0.85~0.95 模糊地带 / <0.85）。
+
+设计依据：DSH-长期记忆-Mem0自研方案设计.md 第 3/4/5 节。
+PoC 不接 DSH，纯 Python 可独立运行与验收。
+"""
+import json
+import os
+import sqlite3
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+import numpy as np
+
+ROOT = Path(__file__).parent
+# 模型路径：环境变量优先（本机可指向已下载的模型），否则用本仓库 python/models/bge-m3。
+MODEL_DIR = Path(os.environ.get("MEMORY_MODEL_DIR", str(ROOT / "models" / "bge-m3")))
+MAX_LEN = 512
+DIM = 1024
+
+Judge = Callable[[str, str], str]  # 返回 "same" / "different" / "contradiction"
+
+
+def l2_normalize(emb: np.ndarray) -> np.ndarray:
+    norm = np.linalg.norm(emb, axis=1, keepdims=True)
+    return emb / np.clip(norm, 1e-9, None)
+
+
+# --------------------------------------------------------------------------
+# Embedding 后端：接口一致，索引（同一模型族）可跨后端复用
+# --------------------------------------------------------------------------
+class ONNXBackend:
+    name = "onnx"
+
+    def __init__(self, model_dir: Path = MODEL_DIR):
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.sess = ort.InferenceSession(
+            str(model_dir / "model.onnx"), opts, providers=["CPUExecutionProvider"]
+        )
+        self.tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+        self.tok.enable_truncation(max_length=MAX_LEN)
+        self.tok.enable_padding(pad_id=1, pad_token="[PAD]")
+
+    def embed(self, texts) -> np.ndarray:
+        import onnxruntime as ort  # noqa: F401  确保依赖可用
+
+        enc = self.tok.encode_batch(list(texts))
+        ids = np.array([e.ids for e in enc], dtype=np.int64)
+        mask = np.array([e.attention_mask for e in enc], dtype=np.int64)
+        emb = self.sess.run(None, {"input_ids": ids, "attention_mask": mask})[1]
+        return l2_normalize(emb.astype(np.float32))
+
+
+class OllamaBackend:
+    """备选后端：用户已卸载 Ollama，保留接口证明 provider 可切换。"""
+
+    name = "ollama"
+
+    def __init__(self, base_url: str = "http://localhost:11434", model: str = "bge-m3-gguf"):
+        import json as _json
+        import urllib.request
+
+        self.url = base_url.rstrip("/") + "/api/embed"
+        self.model = model
+        self._request = urllib.request.Request
+        self._urlopen = urllib.request.urlopen
+        self._json = _json
+
+    def embed(self, texts) -> np.ndarray:
+        payload = self._json.dumps({"model": self.model, "input": list(texts)}).encode()
+        req = self._request(self.url, data=payload, headers={"Content-Type": "application/json"})
+        with self._urlopen(req, timeout=60) as resp:
+            data = self._json.loads(resp.read())
+        return l2_normalize(np.asarray(data["embeddings"], dtype=np.float32))
+
+
+def make_backend(provider: str = "onnx", **kwargs):
+    if provider == "onnx":
+        return ONNXBackend(**kwargs)
+    if provider == "ollama":
+        return OllamaBackend(**kwargs)
+    raise ValueError(f"未知 provider: {provider}（可选 onnx / ollama）")
+
+
+def conservative_judge(new: str, old: str) -> str:
+    """PoC 默认 judge：模糊地带一律当不同事实，绝不误合并（保守）。"""
+    return "different"
+
+
+# --------------------------------------------------------------------------
+# 结果对象
+# --------------------------------------------------------------------------
+@dataclass
+class AddResult:
+    action: str  # added / duplicate / contradiction
+    id: str
+    similarity: float
+    detail: str = ""
+
+
+@dataclass
+class Hit:
+    id: str
+    content: str
+    score: float
+    kind: str
+    created_at: int
+    updated_at: int
+
+
+# --------------------------------------------------------------------------
+# 记忆库
+# --------------------------------------------------------------------------
+class MemoryStore:
+    def __init__(
+        self,
+        db_path: Path,
+        backend=None,
+        judge: Judge = conservative_judge,
+        similar_threshold: float = 0.95,
+        fuzzy_low: float = 0.85,
+        snapshot_count: int = 20,
+    ):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.backend = backend or ONNXBackend()
+        self.judge = judge
+        self.similar_threshold = similar_threshold
+        self.fuzzy_low = fuzzy_low
+        self.snapshot_count = snapshot_count
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    # ---- schema ----------------------------------------------------------
+    def _init_schema(self):
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS memories (
+              id TEXT PRIMARY KEY,
+              content TEXT NOT NULL,
+              embedding BLOB NOT NULL,
+              kind TEXT NOT NULL,
+              scope_user_id TEXT,
+              scope_agent_id TEXT,
+              scope_run_id TEXT,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL,
+              last_accessed INTEGER,
+              superseded_by TEXT,
+              metadata TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_scope
+              ON memories(scope_user_id, scope_agent_id, scope_run_id);
+            CREATE TABLE IF NOT EXISTS snapshots (
+              id TEXT PRIMARY KEY,
+              created_at INTEGER NOT NULL,
+              reason TEXT NOT NULL,
+              payload TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS state (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            );
+            """
+        )
+        self.conn.commit()
+
+    def close(self):
+        self.conn.close()
+
+    # ---- 内部工具 --------------------------------------------------------
+    @staticmethod
+    def _new_id() -> str:
+        return uuid.uuid4().hex[:12]
+
+    def _snapshot(self, reason: str, rows):
+        """变更前写快照（保留最近 N 份），供误合并/误删回滚。"""
+        payload = json.dumps(
+            [dict(r) for r in rows], ensure_ascii=False, default=str
+        )
+        self.conn.execute(
+            "INSERT INTO snapshots(id, created_at, reason, payload) VALUES (?,?,?,?)",
+            (self._new_id(), int(time.time()), reason, payload),
+        )
+
+    def _nearest(
+        self, query_vec: np.ndarray, user_id, agent_id, run_id, top_k: int = 3
+    ):
+        """同 scope 内的 top-k（全局记忆 scope=NULL 对所有人可见）。"""
+        rows = self.conn.execute(
+            """SELECT id, content, embedding FROM memories
+               WHERE superseded_by IS NULL
+                 AND (scope_user_id  IS NULL OR scope_user_id  = ?)
+                 AND (scope_agent_id IS NULL OR scope_agent_id = ?)
+                 AND (scope_run_id   IS NULL OR scope_run_id   = ?)""",
+            (user_id, agent_id, run_id),
+        ).fetchall()
+        if not rows:
+            return []
+        ids = [r["id"] for r in rows]
+        contents = [r["content"] for r in rows]
+        matrix = np.vstack(
+            [np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]
+        )
+        if matrix.shape[1] != query_vec.shape[0]:
+            raise ValueError(
+                f"维度不匹配：库内 {matrix.shape[1]} 维，查询 {query_vec.shape[0]} 维"
+                "（换 embedding 模型后必须重建索引）"
+            )
+        scores = matrix @ query_vec
+        order = np.argsort(-scores)[:top_k]
+        return [(ids[i], contents[i], float(scores[i])) for i in order]
+
+    # ---- 写入 ------------------------------------------------------------
+    def add(
+        self,
+        content: str,
+        kind: str = "profile_fact",
+        user_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+        metadata: Optional[dict] = None,
+    ) -> AddResult:
+        content = content.strip()
+        if not content:
+            raise ValueError("content 不能为空")
+        vec = self.backend.embed([content])[0]
+        new_id = self._new_id()
+        now = int(time.time())
+
+        for old_id, old_content, sim in self._nearest(
+            vec, user_id, agent_id, run_id, top_k=3
+        ):
+            if sim > self.similar_threshold:
+                # 高相似：默认不新增，只更新时间戳（语义一致性由阈值保证，保守）
+                self.conn.execute(
+                    "UPDATE memories SET updated_at=?, last_accessed=? WHERE id=?",
+                    (now, now, old_id),
+                )
+                self.conn.commit()
+                return AddResult("duplicate", old_id, sim, "高相似，更新时间戳不新增")
+
+            if sim >= self.fuzzy_low:
+                verdict = self.judge(content, old_content)
+                if verdict == "same":
+                    self.conn.execute(
+                        "UPDATE memories SET updated_at=? WHERE id=?", (now, old_id)
+                    )
+                    self.conn.commit()
+                    return AddResult("duplicate", old_id, sim, "LLM 判定同义改写")
+                if verdict == "contradiction":
+                    # 矛盾：保留较新，标记旧条被取代；变更前写快照
+                    old_row = self.conn.execute(
+                        "SELECT * FROM memories WHERE id=?", (old_id,)
+                    ).fetchone()
+                    self._snapshot("contradiction", [old_row])
+                    self.conn.execute(
+                        "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                        (new_id, now, old_id),
+                    )
+                    self.conn.execute(
+                        "UPDATE memories SET superseded_by=? WHERE id=?",
+                        (new_id, new_id),
+                    )
+                    self._insert(
+                        new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata
+                    )
+                    self.conn.commit()
+                    return AddResult(
+                        "contradiction",
+                        new_id,
+                        sim,
+                        f"矛盾：旧条 {old_id} 已标记 superseded_by",
+                    )
+                # "different"：继续检查其他候选
+
+        self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata)
+        self.conn.commit()
+        return AddResult("added", new_id, 0.0)
+
+    def _insert(self, nid, content, vec, kind, uid, aid, rid, now, metadata):
+        meta = dict(metadata or {})
+        # metadata 内嵌可读时间戳镜像，便于导出/审计时不查列也能看到时间
+        meta.setdefault("timestamp", now)
+        meta.setdefault("updated_at", now)
+        self.conn.execute(
+            """INSERT INTO memories(
+                 id, content, embedding, kind, scope_user_id, scope_agent_id,
+                 scope_run_id, created_at, updated_at, metadata)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (
+                nid,
+                content,
+                vec.astype(np.float32).tobytes(),
+                kind,
+                uid,
+                aid,
+                rid,
+                now,
+                now,
+                json.dumps(meta, ensure_ascii=False),
+            ),
+        )
+
+    # ---- 检索 ------------------------------------------------------------
+    def search(
+        self,
+        query: str,
+        top_k: int = 5,
+        min_score: float = 0.0,
+        user_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+    ) -> list[Hit]:
+        q = self.backend.embed([query])[0]
+        rows = self.conn.execute(
+            """SELECT id, content, embedding, kind, created_at, updated_at
+               FROM memories
+               WHERE superseded_by IS NULL
+                 AND (scope_user_id  IS NULL OR scope_user_id  = ?)
+                 AND (scope_agent_id IS NULL OR scope_agent_id = ?)
+                 AND (scope_run_id   IS NULL OR scope_run_id   = ?)""",
+            (user_id, agent_id, run_id),
+        ).fetchall()
+        if not rows:
+            return []
+        matrix = np.vstack(
+            [np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]
+        )
+        scores = matrix @ q
+        now = int(time.time())
+        order = np.argsort(-scores)[:top_k]
+        hits = []
+        for i in order:
+            score = float(scores[i])
+            if score < min_score:
+                continue
+            r = rows[i]
+            hits.append(
+                Hit(
+                    r["id"], r["content"], score, r["kind"], r["created_at"], r["updated_at"]
+                )
+            )
+            self.conn.execute(
+                "UPDATE memories SET last_accessed=? WHERE id=?", (now, r["id"])
+            )
+        self.conn.commit()
+        return hits
+
+    # ---- 画像 ------------------------------------------------------------
+    def get_profile(self, max_chars: int = 1200, user_id="default") -> dict:
+        """三段式画像：偏好 / 约定 / 待确认（无身份板块——通用 agent 不必聚焦使用者身份）。
+
+        来源 kind: preference → 偏好；convention → 约定；pending → 待确认。
+        project/lesson/decision 等具体事实不进画像，只在 memory_search 命中时返回。
+        """
+        rows = self.conn.execute(
+            """SELECT content, kind, created_at FROM memories
+               WHERE superseded_by IS NULL AND kind IN ('preference','convention','pending')
+                 AND (scope_user_id IS NULL OR scope_user_id=?)
+               ORDER BY updated_at DESC""",
+            (user_id,),
+        ).fetchall()
+        buckets = {"偏好": [], "约定": [], "待确认": []}
+        kind_map = {"preference": "偏好", "convention": "约定", "pending": "待确认"}
+        for r in rows:
+            buckets[kind_map[r["kind"]]].append(r["content"])
+        # 按板块字符预算截断，防画像膨胀
+        budget = {"偏好": max_chars // 2, "约定": max_chars // 4, "待确认": max_chars // 4}
+        out = {}
+        for k, items in buckets.items():
+            acc, used = [], 0
+            for item in items:
+                if used + len(item) > budget[k]:
+                    break
+                acc.append(item)
+                used += len(item)
+            out[k] = acc
+        return out
+
+    # ---- 维护 ------------------------------------------------------------
+    def delete(self, mid: str, reason: str = "manual") -> bool:
+        row = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+        if not row:
+            return False
+        self._snapshot(reason, [row])
+        self.conn.execute("DELETE FROM memories WHERE id=?", (mid,))
+        self.conn.commit()
+        return True
+
+    def update(self, mid: str, content: str) -> bool:
+        row = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+        if not row:
+            return False
+        vec = self.backend.embed([content])[0]
+        now = int(time.time())
+        self._snapshot("update", [row])
+        meta = json.loads(row["metadata"] or "{}")
+        meta["updated_at"] = now
+        self.conn.execute(
+            "UPDATE memories SET content=?, embedding=?, updated_at=?, metadata=? WHERE id=?",
+            (content, vec.astype(np.float32).tobytes(), now, json.dumps(meta, ensure_ascii=False), mid),
+        )
+        self.conn.commit()
+        return True
+
+    # ---- checkpoint watermark -------------------------------------------
+    def get_state(self, key: str, default=None):
+        row = self.conn.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_state(self, key: str, value):
+        self.conn.execute(
+            "INSERT INTO state(key, value) VALUES (?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, str(value)),
+        )
+        self.conn.commit()
+
+    def count(self) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+
+    def num_snapshots(self) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]

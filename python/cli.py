@@ -16,8 +16,12 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = Path(__file__).resolve().parent
-POC_DIR = HERE.parent.parent / "mem0-poc"
-sys.path.insert(0, str(POC_DIR))
+# 自包含：核心引擎 memory_store.py 与 llm_client.py 都在本仓库 python/ 目录。
+# 仅当同目录找不到时，回退到开发时的 ../mem0-poc（老部署兼容）。
+if (HERE / "memory_store.py").exists():
+    sys.path.insert(0, str(HERE))
+else:
+    sys.path.insert(0, str(HERE.parent.parent / "mem0-poc"))
 
 from memory_store import MemoryStore, make_backend  # noqa: E402
 from llm_client import extract_facts, llm_judge  # noqa: E402
