@@ -1,0 +1,439 @@
+/**
+ * Host half of @local/dsh-long-term-memory.
+ *
+ * Registers six memory tools plus a dynamic profile section. All storage work
+ * is delegated to a short-lived Python CLI (python/cli.py) which reuses the
+ * single-source-of-truth memory_store.py from mem0-poc. The profile section is
+ * rebuilt from profile_get() on every refresh; no static prompt text.
+ */
+import { execFile } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { runCheckpoint } from "./checkpoint.js";
+
+const execFileAsync = promisify(execFile);
+
+export const inject = ["tools", "systemPrompt"];
+
+const HERE = resolve(new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+const CLI = join(HERE, "python", "cli.py");
+const POC = resolve(HERE, "..", "mem0-poc");
+const DEFAULT_DB = "~/.dsh/long-term-memory/memories.sqlite";
+
+/** 由插件 Config 注入，缺省值在这里兜底（Config 形状见文末）。 */
+const DEFAULTS = {
+  pythonPath: "",
+  dbPath: DEFAULT_DB,
+  provider: "onnx",
+  minScore: 0.55,
+  topK: 5,
+  profileMaxChars: 1200,
+  userId: "default",
+  sectionEnabled: true,
+  sectionOrder: 500,
+  // 阶段3 写入自动化
+  autoIngest: false,              // 默认关闭；显式开启后才自动抽取写入
+  checkpointBatchSize: 40,        // 每个会话每轮最多抽取的消息数
+  maxSessionsPerRun: 3,           // 每轮最多处理几个会话（摊薄 LLM 账单）
+  checkpointIntervalMinutes: 30,  // 定时兜底周期（分钟）
+  checkpointDebounceSeconds: 20,  // turn/end 后延迟合并触发（秒）
+};
+
+const configOf = (cfg) => {
+  const c = cfg ?? {};
+  return { ...DEFAULTS, ...c };
+};
+
+/**
+ * 本地版 defineTool：宿主 @deepseek-ai/dsh-tools 在 workspace junction 下解析不到，
+ * 这里复刻其最小行为——把「参数名→schema」映射编译成对象根 JSON Schema，
+ * 并把 render 挂进 output（register() 只检查 output.render）。
+ * 跳过参数运行时校验：模型侧已按 schema 约束，且我们的参数都是简单标量。
+ */
+function defineTool(options) {
+  const properties = {};
+  for (const [key, spec] of Object.entries(options.parameters ?? {})) {
+    const node = {};
+    if (spec && typeof spec === "object") {
+      if (spec.type !== undefined) node.type = spec.type;
+      if (spec.description !== undefined) node.description = spec.description;
+      if (spec.enum !== undefined) node.enum = spec.enum;
+      if (spec.items !== undefined) node.items = spec.items;
+    }
+    properties[key] = node;
+  }
+  return {
+    name: options.name,
+    description: options.description,
+    parameters: { type: "object", properties },
+    output: { schema: options.output.schema, render: options.output.render },
+    execute: options.execute,
+  };
+}
+
+/** 找可用的 python：Config 指定 → 环境变量 → PATH 上的 python。 */
+async function resolvePython(config) {
+  if (config.pythonPath) return config.pythonPath;
+  const candidates = [
+    process.env.MEMORY_PYTHON,
+    "C:\\Users\\GAXQ7H6\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
+    "python",
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try {
+      await execFileAsync(p, ["--version"], { timeout: 5000 });
+      return p;
+    } catch { /* try next */ }
+  }
+  throw new Error("找不到可用的 Python（请配置 pythonPath）");
+}
+
+/** 调用 CLI：参数写入 UTF-8 临时文件，绕开 Windows 控制台 stdin 编码问题。 */
+async function callCli(ctx, config, command, args) {
+  const python = await resolvePython(config);
+  const dir = mkdtempSync(join(tmpdir(), "dsh-memory-"));
+  const argFile = join(dir, "args.json");
+  try {
+    // 工具名 → CLI 命令名（CLI 用短名 add/search/...，profile_* 与 status 同名）。
+    const CLI_COMMANDS = {
+      memory_add: "add", memory_search: "search", memory_update: "update",
+      memory_delete: "delete", profile_get: "profile_get",
+      profile_update: "profile_update", status: "status",
+    };
+    const cliCommand = CLI_COMMANDS[command] ?? command;
+    writeFileSync(argFile, JSON.stringify({ command: cliCommand, ...args }), "utf8");
+    // ~ 直接展开为用户主目录；config.dbPath 形如 ~/.dsh/long-term-memory/memories.sqlite，
+    // 不能再拼 DSH_HOME（它本身已是 ~/.dsh，否则会得到 .dsh\.dsh 双重路径）。
+    const home = process.env.USERPROFILE ?? process.env.HOME ?? "";
+    const dbPath = /^~[\\/]/.test(config.dbPath)
+      ? join(home, config.dbPath.slice(2))
+      : config.dbPath;
+    // 从干净环境构建：DSH 主进程（Electron）的环境里可能带有干扰
+    // Python/ONNX Runtime 的变量（PYTHONHOME/PYTHONPATH/OMP_NUM_THREADS 等）。
+    // 只保留 Windows 启动 Python 与加载 DLL 必需的最小集合。
+    const keep = ["SystemRoot", "TEMP", "TMP", "PATH", "USERPROFILE", "HOMEPATH", "HOMEDRIVE", "ComSpec", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"];
+    const env = {};
+    for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
+    env.MEMORY_DB_PATH = dbPath;
+    env.MEMORY_PROVIDER = config.provider;
+    env.MEMORY_MIN_SCORE = String(config.minScore);
+    try {
+      const { stdout } = await execFileAsync(python, [CLI, argFile], {
+        env,
+        cwd: POC,
+        timeout: 60000,
+        maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
+      });
+      var stdoutText = stdout;
+    } catch (err) {
+      // 诊断日志：写到临时目录，读完即可删；工具返回值里 stderr 常被吞。
+      try {
+        const diag = join(tmpdir(), "dsh-memory-error.log");
+        const info = [
+          "cmd=" + cliCommand,
+          "code=" + err.code,
+          "signal=" + err.signal,
+          "killed=" + err.killed,
+          "stdout=" + JSON.stringify(err.stdout),
+          "stderr=" + JSON.stringify(err.stderr),
+          "message=" + String(err.message),
+          "env=" + JSON.stringify(env),
+          "",
+        ].join("\n");
+        writeFileSync(diag, info, "utf8");
+      } catch { /* ignore */ }
+      throw err;
+    }
+    const stdout = stdoutText;
+    const text = stdout.trim();
+    if (!text) throw new Error("CLI 无输出");
+    const result = JSON.parse(text);
+    if (result.error) throw new Error(result.error);
+    return result;
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/** 画像 section 文本：结构固定、内容来自 profile_get() 实时聚合。 */
+function renderProfile(profile, config) {
+  const line = (items) => (items && items.length ? items.map((s) => `- ${s}`).join("\n") : "空");
+  return [
+    "## 长期记忆",
+    "你有一个跨会话记忆库。以下是已沉淀的画像纲要（每轮自带，无需检索）：",
+    "",
+    `[偏好]\n${line(profile["偏好"])}`,
+    `[约定]\n原始材料必须落盘，记忆只是派生缓存。${profile["约定"]?.length ? "\n" + line(profile["约定"]) : ""}`,
+    `[待确认]\n${line(profile["待确认"])}`,
+    "",
+    "使用规则：",
+    "- 以上是纲要，细节请用 memory_search 按需检索（不要假设这里就是全部）。",
+    '- 当作已知事实，不要重复询问用户；用户提到"之前/之前说过/历史上/我的偏好"',
+    "  或需要纲要外的具体细节 → 调 memory_search。",
+    '- 用户说"记住 X" → memory_add；"忘掉 X" → memory_delete；',
+    '  "之前那条改成 Y" / 偏好更新 → memory_update。',
+    '- memory_search 若返回"未找到相关记忆"或结果不相关，如实告诉用户没有找到，',
+    "  不要编造、不要把纲要里没有的内容当事实。",
+    "- 用户当前说法与画像冲突时，以当前对话为准，不要被画像带偏；确认偏好真变了就主动 memory_update 修正。",
+    "",
+    `（当前用户 ${config.userId}；记忆库位置 ${config.dbPath}）`,
+  ].join("\n");
+}
+
+const toolDefs = [
+  {
+    name: "memory_add",
+    description: "写入一条跨会话记忆。用户明确说「记住 X」或出现值得长期保留的偏好/事实时调用。写入时自动去重，发现矛盾会保留较新一条。",
+    parameters: {
+      content: { type: "string", description: "要记住的事实，一句话一条。" },
+      kind: {
+        type: "string",
+        description: "类别：preference(偏好)/convention(约定)/pending(待确认)/project/lesson/decision；默认 profile_fact。",
+      },
+      user_id: { type: "string", description: "可选，默认使用插件配置的 userId。" },
+      agent_id: { type: "string", description: "可选，多 agent 协作时指定。" },
+    },
+    schema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        action: { type: "string" }, id: { type: "string" },
+        similarity: { type: "number" }, detail: { type: "string" },
+        error: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "memory_search",
+    description: "按语义检索跨会话记忆。用户提到「之前/历史上/我的偏好」或需要画像外的具体细节时调用；返回「未找到相关记忆」时如实转述，不要编造。",
+    parameters: {
+      query: { type: "string", description: "检索问题或关键词。" },
+      top_k: { type: "number", description: "可选，返回条数 1-20，默认配置值。" },
+      min_score: { type: "number", description: "可选，最低相似度 0-1，默认配置值。" },
+      user_id: { type: "string", description: "可选，默认使用插件配置的 userId。" },
+    },
+    schema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        found: { type: "boolean" },
+        hits: {
+          type: "array",
+          items: {
+            type: "object", additionalProperties: false,
+            properties: {
+              id: { type: "string" }, content: { type: "string" },
+              score: { type: "number" }, kind: { type: "string" },
+              updated_at: { type: "number" },
+            },
+          },
+        },
+        note: { type: "string" }, error: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "memory_update",
+    description: "按记忆 id 更新内容。用户说「之前那条改成 Y」或确认偏好变化时，先用 memory_search 找到 id，再调此工具。",
+    parameters: {
+      id: { type: "string", description: "要更新的记忆 id（来自 memory_search）。" },
+      content: { type: "string", description: "新的内容。" },
+    },
+    schema: { type: "object", additionalProperties: false, properties: { ok: { type: "boolean" }, error: { type: "string" } } },
+  },
+  {
+    name: "memory_delete",
+    description: "按记忆 id 删除一条。用户明确说「忘掉 X」时，先 search 找到 id 再调用；删除会留快照可回滚。",
+    parameters: {
+      id: { type: "string", description: "要删除的记忆 id。" },
+      reason: { type: "string", description: "可选，删除原因。" },
+    },
+    schema: { type: "object", additionalProperties: false, properties: { ok: { type: "boolean" }, error: { type: "string" } } },
+  },
+  {
+    name: "profile_get",
+    description: "读取当前用户的画像纲要（偏好/约定/待确认）。画像已每轮随系统提示注入，通常不必调用；仅在被问及「我的画像有哪些内容」时调用。",
+    parameters: { max_chars: { type: "number", description: "可选，最大字符数 200-2400。" } },
+    schema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        "偏好": { type: "array", items: { type: "string" } },
+        "约定": { type: "array", items: { type: "string" } },
+        "待确认": { type: "array", items: { type: "string" } },
+        error: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "profile_update",
+    description: "更新或新增画像条目。用户明确要求调整偏好/约定/待确认时调用：带 id 则修改该条，否则按 kind 新增一条。",
+    parameters: {
+      id: { type: "string", description: "可选，已有条目 id；不传则新增。" },
+      content: { type: "string", description: "画像内容。" },
+      kind: { type: "string", description: "新增时有效：preference/convention/pending，默认 preference。" },
+      user_id: { type: "string", description: "可选，默认使用插件配置的 userId。" },
+      agent_id: { type: "string", description: "可选。" },
+    },
+    schema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        ok: { type: "boolean" }, action: { type: "string" },
+        id: { type: "string" }, error: { type: "string" },
+      },
+    },
+  },
+];
+
+export function apply(ctx, config) {
+  const current = () => configOf(config);
+  const log = (msg) => ctx.logger?.info?.("[long-term-memory] " + msg);
+  const warn = (msg) => ctx.logger?.warn?.("[long-term-memory] " + msg);
+
+  ctx.inject(["tools"], (sctx) => {
+    const disposers = toolDefs.map((def) => {
+      const tool = defineTool({
+        name: def.name,
+        description: def.description,
+        parameters: def.parameters,
+        output: { schema: def.schema, render(args, value) {
+          const text = JSON.stringify(value?.content ?? value, null, 2);
+          return [{ type: "text", text }];
+        } },
+        async execute(args) {
+          const cfg = current();
+          const payload = { ...args };
+          if (payload.user_id === undefined) payload.user_id = cfg.userId;
+          if (def.name === "memory_search") {
+            if (payload.top_k === undefined) payload.top_k = cfg.topK;
+            if (payload.min_score === undefined) payload.min_score = cfg.minScore;
+          }
+          if (def.name === "profile_get" && payload.max_chars === undefined) {
+            payload.max_chars = cfg.profileMaxChars;
+          }
+          try {
+            return await callCli(ctx, cfg, def.name, payload);
+          } catch (error) {
+            const stderr = error?.stderr ? " | stderr: " + String(error.stderr).slice(0, 800) : "";
+            return { error: String(error?.message ?? error) + stderr };
+          }
+        },
+      });
+      return sctx.tools.register(tool);
+    });
+    sctx.effect(() => () => disposers.forEach((d) => { try { d(); } catch { /* ignore */ } }), "long-term-memory: dispose tools");
+  });
+
+  ctx.inject(["systemPrompt"], (sctx) => {
+    let disposeSection = null;
+    let timer = null;
+    const refresh = async () => {
+      const cfg = current();
+      if (!cfg.sectionEnabled) {
+        if (disposeSection) { disposeSection(); disposeSection = null; }
+        return;
+      }
+      let text;
+      try {
+        const profile = await callCli(ctx, cfg, "profile_get", {
+          max_chars: cfg.profileMaxChars,
+          user_id: cfg.userId,
+        });
+        text = renderProfile(profile, cfg);
+      } catch (error) {
+        warn("画像 section 刷新失败：" + String(error?.message ?? error));
+        return; // 出错时保留上一次的 section，不注入空文本
+      }
+      if (disposeSection) { disposeSection(); disposeSection = null; }
+      disposeSection = sctx.systemPrompt.section({
+        name: "long-term-memory:profile",
+        order: cfg.sectionOrder,
+        text,
+      });
+      log("画像 section 已刷新");
+    };
+    sctx.effect(() => {
+      refresh();
+      // 启动后延迟再刷一次：首轮 CLI 可能冷启动，且用户写记忆后画像会变。
+      timer = setInterval(() => refresh(), 5 * 60 * 1000);
+      return () => {
+        if (timer) { clearInterval(timer); timer = null; }
+        if (disposeSection) { disposeSection(); disposeSection = null; }
+      };
+    }, "long-term-memory: dynamic profile section");
+  });
+
+  // ---- 阶段3：写入自动化 ----
+  // 触发只做"加速信号"：turn/end 与 agent/status 把一次 checkpoint 合并到
+  // debounce 秒后执行；真正的数据源是会话日志，watermark 用全局 seq，
+  // 所以事件漏发/重发都不会重复抽取。定时兜底保证无人触发时也能推进。
+  ctx.effect(() => {
+    if (!current().autoIngest) return () => {};
+
+    let debounceTimer = null;
+    let periodicTimer = null;
+    let running = false;
+
+    const tick = async () => {
+      if (running) return;            // 串行：上一次没跑完就跳过本次
+      running = true;
+      const cfg = current();
+      try {
+        const report = await runCheckpoint(
+          cfg,
+          async (messages, sessionKey) => {
+            try {
+              return await callCli(ctx, cfg, "ingest", {
+                messages,
+                session_key: sessionKey,
+                user_id: cfg.userId,
+              });
+            } catch (error) {
+              return { error: String(error?.message ?? error) };
+            }
+          }
+        );
+        if (report.ingested || report.added || report.skipped) {
+          log(`checkpoint: sessions=${report.sessions} ingested=${report.ingested} facts=${report.facts} added=${report.added} skipped=${report.skipped}`);
+        }
+      } catch (error) {
+        warn("checkpoint 调度失败：" + String(error?.message ?? error));
+      } finally {
+        running = false;
+      }
+    };
+
+    const schedule = () => {
+      const secs = Math.max(2, Number(current().checkpointDebounceSeconds) || 20);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => { debounceTimer = null; tick(); }, secs * 1000);
+      // 不因定时器阻止进程退出
+      if (typeof debounceTimer?.unref === "function") debounceTimer.unref();
+    };
+
+    const onTurnEnd = () => schedule();
+    const onStatus = (_agent, status) => {
+      // 只在 agent 进入空闲/完成时调度，避免每步都触发
+      const s = typeof status === "string" ? status : status?.kind ?? status?.state ?? "";
+      if (/idle|done|complete|finished|end|stopped/i.test(s)) schedule();
+    };
+
+    try { ctx.on("turn/end", onTurnEnd); } catch { /* 事件不存在则忽略 */ }
+    try { ctx.on("agent/status", onStatus); } catch { /* 事件不存在则忽略 */ }
+
+    const mins = Math.max(1, Number(current().checkpointIntervalMinutes) || 30);
+    periodicTimer = setInterval(() => tick(), mins * 60 * 1000);
+    if (typeof periodicTimer?.unref === "function") periodicTimer.unref();
+
+    // 启动后延迟跑一次首轮（让宿主完成启动再动日志）
+    const bootTimer = setTimeout(() => tick(), 15 * 1000);
+    if (typeof bootTimer?.unref === "function") bootTimer.unref();
+
+    log(`写入自动化已启用：interval=${mins}min debounce=${current().checkpointDebounceSeconds}s`);
+    return () => {
+      if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+      if (periodicTimer) { clearInterval(periodicTimer); periodicTimer = null; }
+      if (bootTimer) { clearTimeout(bootTimer); }
+    };
+  }, "long-term-memory: auto ingest scheduler");
+}

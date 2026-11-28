@@ -1,0 +1,19 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 回滚备份（不入库）
+*.bak-*
+
+# 运行时状态与数据库
+checkpoint_state.json
+ingest_state.json
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# 调试产物
+dsh-memory-error.log
+dsh-memory-debug-args.json
+debug_*.mjs

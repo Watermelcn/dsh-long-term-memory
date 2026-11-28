@@ -1,0 +1,133 @@
+"""MiniMax LLM 客户端：长期记忆抽取与模糊地带语义判定。
+
+凭据 MINIMAX_PSO_API_KEY 每次调用现场从 ~/.dsh/.credentials.yaml 读取，
+绝不写进源码/命令/日志，也不回显。走 anthropic-messages 兼容端点。
+仅用标准库 urllib，不引入新依赖。
+"""
+import json
+import os
+import re
+import urllib.request
+from pathlib import Path
+
+DEFAULT_MODEL = "MiniMax-M3.1-Flash"
+ENDPOINT = "https://api.minimax.cn/anthropic/v1/messages"
+CRED = Path.home() / ".dsh" / ".credentials.yaml"
+
+KINDS = ("preference", "convention", "pending", "project", "lesson", "decision")
+
+EXTRACT_SYSTEM = """你是长期记忆抽取器。从对话中提取值得跨会话长期记住的事实，分为：
+- preference: 用户的偏好、习惯、风格（如"喜欢简洁直接的回答"）
+- convention: 用户确立的约定、规则
+- pending: 用户明确表示待确认、待办的事项
+- project: 项目层面的结论、决策
+- lesson: 经验教训、踩过的坑
+- decision: 已做出的技术或业务决策
+
+只输出 JSON 数组，每项 {"kind":"...","content":"..."}，kind 必须是上面之一。
+严格规则：
+1. 只记长期事实，不记一次性闲聊、工具调用、文件内容复述、临时任务细节。
+2. content 写成独立、自包含的一句话（脱离上下文也能懂），用中文。
+3. 同一事实只记一次；对话里反复强调也不重复列。
+4. 没有值得记的输出 []。不要输出 JSON 以外任何文字。"""
+
+JUDGE_SYSTEM = """判断两句中文记忆的语义关系，只输出一个词：
+- same: 语义相同（同义改写）
+- different: 两个不同的事实
+- contradiction: 语义冲突矛盾（包括肯定 vs 否定，如"我玩A股"与"我不玩A股"）
+不要输出任何其他文字。"""
+
+
+def _api_key():
+    key = os.environ.get("MINIMAX_PSO_API_KEY")
+    if key:
+        return key
+    try:
+        text = CRED.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"无法读取凭据文件: {exc}") from exc
+    m = re.search(r"MINIMAX_PSO_API_KEY:\s*(\S+)", text)
+    if not m:
+        raise RuntimeError("凭据文件中找不到 MINIMAX_PSO_API_KEY")
+    return m.group(1).strip()
+
+
+def chat(system: str, user_text: str, max_tokens: int = 600) -> str:
+    body = json.dumps(
+        {
+            "model": os.environ.get("MEMORY_LLM_MODEL", DEFAULT_MODEL),
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": user_text}],
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        ENDPOINT,
+        data=body,
+        headers={
+            "x-api-key": _api_key(),
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=40) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
+    return "".join(parts).strip()
+
+
+def _strip_fence(text: str) -> str:
+    t = text.strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[-1]
+        if "```" in t:
+            t = t.rsplit("```", 1)[0]
+    return t.strip()
+
+
+def extract_facts(messages: list) -> list:
+    """messages: [{"role":"user|assistant","text":"..."}] -> [{kind,content}]"""
+    if not messages:
+        return []
+    lines = []
+    for m in messages[-40:]:
+        role = "用户" if m.get("role") == "user" else "助手"
+        text = str(m.get("text") or "")[:1500]
+        if text.strip():
+            lines.append(f"[{role}] {text}")
+    if not lines:
+        return []
+    try:
+        raw = chat(EXTRACT_SYSTEM, "\n".join(lines), max_tokens=800)
+        data = json.loads(_strip_fence(raw))
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    facts = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        content = str(item.get("content") or "").strip()
+        if kind in KINDS and 4 <= len(content) <= 400:
+            facts.append({"kind": kind, "content": content})
+    return facts
+
+
+def llm_judge(new: str, old: str) -> str:
+    """给 MemoryStore.add 的 judge 回调：返回 same/different/contradiction。"""
+    try:
+        raw = chat(
+            JUDGE_SYSTEM,
+            f"句子A：{new}\n句子B：{old}",
+            max_tokens=16,
+        ).lower()
+    except Exception:
+        return "different"  # 判定失败一律保守当不同，绝不误合并
+    if "contradiction" in raw:
+        return "contradiction"
+    if re.search(r"\bsame\b", raw):
+        return "same"
+    return "different"

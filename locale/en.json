@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Cross-session Memory",
+    "description": "Cross-session memory backed by local bge-m3 ONNX embeddings and SQLite: six memory tools plus a per-turn profile section.",
+    "detail": "docs/DETAIL.md"
+  }
+}
