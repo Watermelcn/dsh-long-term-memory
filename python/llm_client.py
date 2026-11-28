@@ -14,7 +14,7 @@ DEFAULT_MODEL = "MiniMax-M3.1-Flash"
 ENDPOINT = "https://api.minimax.cn/anthropic/v1/messages"
 CRED = Path.home() / ".dsh" / ".credentials.yaml"
 
-KINDS = ("preference", "convention", "pending", "project", "lesson", "decision")
+KINDS = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
 
 EXTRACT_SYSTEM = """你是长期记忆抽取器。从对话中提取值得跨会话长期记住的事实，分为：
 - preference: 用户的偏好、习惯、风格（如"喜欢简洁直接的回答"）
@@ -29,7 +29,9 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。从对话中提取值得跨会
 1. 只记长期事实，不记一次性闲聊、工具调用、文件内容复述、临时任务细节。
 2. content 写成独立、自包含的一句话（脱离上下文也能懂），用中文。
 3. 同一事实只记一次；对话里反复强调也不重复列。
-4. 没有值得记的输出 []。不要输出 JSON 以外任何文字。"""
+4. 没有值得记的输出 []。不要输出 JSON 以外任何文字。
+5. 用户身份信息（职业、职位、角色，如"我是某行业销售经理"）不要记为 preference，
+   应记为 project 或不记；这类信息只供 memory_search 按需召回，不进常驻画像。"""
 
 JUDGE_SYSTEM = """判断两句中文记忆的语义关系，只输出一个词：
 - same: 语义相同（同义改写）
