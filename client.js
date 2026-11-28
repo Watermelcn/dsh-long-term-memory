@@ -1,0 +1,213 @@
+/**
+ * Client half of @local/dsh-long-term-memory.
+ *
+ * Registers a `plugins.bundle.config` panel in the plugin's detail page
+ * (左侧栏 → 插件 → 跨会话长期记忆). The panel reads state and toggles
+ * autoIngest through the Host route `/plugins/long-term-memory/status`.
+ * Configuration is saved by the Host via ctx.configEditor (never by writing
+ * cordis.patch.yml directly from here).
+ *
+ * Only node/browser globals + React from the module loader: no host package
+ * imports, so it works from the workspace-junction install.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-long-term-memory',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    const NS = 'longTermMemoryConfig'
+    const ROUTE = '/plugins/long-term-memory/status'
+
+    const DICT = {
+      zh: {
+        title: '跨会话长期记忆',
+        subtitle: '本地 bge-m3 (ONNX) + SQLite，画像每轮常驻，细节按需检索。',
+        autoIngest: '自动回填',
+        autoHint: '开启后从会话日志增量抽取长期事实并写入（会调用在线 LLM，产生费用）。关闭时只靠手动 memory_add。',
+        on: '已开启',
+        off: '已关闭',
+        saving: '保存中…',
+        saved: '已保存，插件正在重载',
+        saveFailed: '保存失败',
+        retry: '重试',
+        memoryCount: '记忆条数',
+        snapshots: '快照数',
+        lastIngest: '上次回填',
+        never: '尚未回填',
+        recent: '最近沉淀',
+        empty: '暂无记忆。用 memory_add 写入，或开启自动回填。',
+        loading: '正在读取状态…',
+        loadFailed: '读取状态失败',
+        provider: 'Embedding 后端',
+        dbPath: '记忆库位置',
+        toWhom: '作用域',
+      },
+      en: {
+        title: 'Cross-session long-term memory',
+        subtitle: 'Local bge-m3 (ONNX) + SQLite; profile always-on, details on demand.',
+        autoIngest: 'Auto backfill',
+        autoHint: 'When on, incrementally extracts long-term facts from session logs (calls an online LLM; incurs cost). When off, only manual memory_add writes.',
+        on: 'On',
+        off: 'Off',
+        saving: 'Saving…',
+        saved: 'Saved, plugin is reloading',
+        saveFailed: 'Save failed',
+        retry: 'Retry',
+        memoryCount: 'Memories',
+        snapshots: 'Snapshots',
+        lastIngest: 'Last backfill',
+        never: 'Never',
+        recent: 'Recent facts',
+        empty: 'No memories yet. Use memory_add, or enable auto backfill.',
+        loading: 'Loading state…',
+        loadFailed: 'Failed to load state',
+        provider: 'Embedding backend',
+        dbPath: 'Database path',
+        toWhom: 'Scope',
+      },
+    }
+
+    const token = (name, fallback) => 'var(--dsw-alias-' + name + ', ' + fallback + ')'
+    const clock = (ms) => {
+      if (!ms) return '--'
+      const d = new Date(ms)
+      const p = (n) => (n < 10 ? '0' : '') + String(n)
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+    }
+
+    function Stat(props) {
+      return h('div', {
+        style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '92px' },
+      },
+      h('div', { style: { fontSize: '11px', color: token('text-tertiary', 'inherit') } }, props.label),
+      h('div', { style: { fontSize: '15px', fontWeight: '600', color: token('text-primary', 'inherit') } }, props.value))
+    }
+
+    function ConfigPanel(props) {
+      const t = props.t
+      const [state, setState] = React.useState({ phase: 'loading' })
+
+      const load = React.useCallback(() => {
+        setState((s) => ({ phase: s.payload ? 'ready' : 'loading', payload: s.payload }))
+        fetch(ROUTE, { headers: { accept: 'application/json' }, cache: 'no-store' })
+          .then((r) => r.json())
+          .then((payload) => setState({ phase: 'ready', payload }))
+          .catch((error) => setState({ phase: 'ready', payload: { ok: false, error: String(error) } }))
+      }, [])
+
+      React.useEffect(() => { load() }, [load])
+
+      const toggle = () => {
+        const cur = state.payload && state.payload.autoIngest
+        setState((s) => ({ ...s, saving: true }))
+        fetch(ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ autoIngest: !cur }),
+        })
+          .then((r) => r.json())
+          .then((payload) => {
+            if (payload.ok) {
+              // 普通字段编辑会触发插件重载，稍后重新读取真实状态
+              setState({ phase: 'ready', payload: { ...state.payload, autoIngest: payload.autoIngest }, saved: true, saving: false })
+              setTimeout(load, 1500)
+            } else {
+              setState({ phase: 'ready', payload: state.payload, saveError: payload.error || t('saveFailed'), saving: false })
+            }
+          })
+          .catch((error) => setState({ phase: 'ready', payload: state.payload, saveError: String(error), saving: false }))
+      }
+
+      const payload = state.payload
+      if (state.phase === 'loading' || !payload) {
+        return h('div', { style: { fontSize: '12px', color: token('text-secondary', 'inherit') } }, t('loading'))
+      }
+      if (!payload.ok) {
+        return h('div', null,
+          h('div', { style: { fontSize: '12px', color: token('text-danger', '#CE5A5A'), marginBottom: '8px' } }, t('loadFailed') + ': ' + String(payload.error || '')),
+          h('button', { type: 'button', onClick: load, style: btnStyle() }, t('retry')))
+      }
+
+      const on = Boolean(payload.autoIngest)
+      const recent = Array.isArray(payload.recent) ? payload.recent : []
+      return h('div', {
+        style: {
+          boxSizing: 'border-box', width: '100%', padding: '4px 0', fontSize: '13px',
+          color: token('text-primary', 'inherit'), display: 'flex', flexDirection: 'column', gap: '16px',
+        },
+      },
+      // 标题+副标题
+      h('div', null,
+        h('div', { style: { fontSize: '15px', fontWeight: '600' } }, t('title')),
+        h('div', { style: { fontSize: '11px', marginTop: '4px', color: token('text-tertiary', 'inherit') } }, t('subtitle'))),
+
+      // 自动回填开关
+      h('div', {
+        style: {
+          border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.22)'),
+          borderRadius: '10px', padding: '12px 14px',
+          background: token('bg-elevated', 'transparent'),
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '14px',
+        },
+      },
+      h('div', { style: { flex: '1 1 auto' } },
+        h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, t('autoIngest')),
+        h('div', { style: { fontSize: '11px', color: token('text-tertiary', 'inherit'), lineHeight: '1.5' } }, t('autoHint')),
+        state.saveError ? h('div', { style: { fontSize: '11px', color: token('text-danger', '#CE5A5A'), marginTop: '4px' } }, state.saveError) : null,
+        state.saved ? h('div', { style: { fontSize: '11px', color: token('text-success', '#3FA46A'), marginTop: '4px' } }, t('saved')) : null),
+      h('button', {
+        type: 'button', onClick: toggle, disabled: Boolean(state.saving),
+        style: {
+          flex: '0 0 auto', minWidth: '88px', font: 'inherit', cursor: state.saving ? 'default' : 'pointer',
+          padding: '6px 14px', borderRadius: '999px',
+          border: '1px solid ' + (on ? token('accent', '#4C7DF0') : token('border-base', 'rgba(127,127,127,0.3)')),
+          background: on ? token('accent', '#4C7DF0') : 'transparent',
+          color: on ? '#fff' : token('text-primary', 'inherit'),
+        },
+      }, state.saving ? t('saving') : (on ? t('on') : t('off')))),
+
+      // 统计
+      h('div', { style: { display: 'flex', gap: '24px', flexWrap: 'wrap' } },
+        h(Stat, { label: t('memoryCount'), value: String(payload.count ?? 0) }),
+        h(Stat, { label: t('snapshots'), value: String(payload.snapshots ?? 0) }),
+        h(Stat, { label: t('lastIngest'), value: payload.lastIngestAt ? clock(payload.lastIngestAt) : t('never') }),
+        h(Stat, { label: t('provider'), value: String(payload.provider || '--') })),
+
+      // 最近事实
+      h('div', null,
+        h('div', { style: { fontSize: '12px', fontWeight: '600', marginBottom: '6px' } }, t('recent')),
+        recent.length === 0
+          ? h('div', { style: { fontSize: '11px', color: token('text-tertiary', 'inherit') } }, t('empty'))
+          : h('ul', { style: { margin: 0, paddingLeft: '18px', fontSize: '12px', lineHeight: '1.7' } },
+              recent.map((r, i) => h('li', { key: String(r.updated_at ?? i) }, String(r.content || ''))))),
+
+      // 存储信息
+      h('div', { style: { fontSize: '11px', color: token('text-tertiary', 'inherit'), wordBreak: 'break-all' } },
+        t('dbPath') + ': ' + String(payload.dbPath || ''))
+      )
+    }
+
+    function btnStyle() {
+      return {
+        font: 'inherit', cursor: 'pointer', padding: '4px 12px', borderRadius: '6px',
+        border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.3)'),
+        background: token('bg-elevated', 'transparent'), color: token('text-primary', 'inherit'),
+      }
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, DICT), NS + ': dictionaries')
+        const t = ctx.locale.bind(NS)
+        // bundle 级配置面板：key 用包名，渲染在描述和 rows 之间
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: '@local/dsh-long-term-memory',
+          locale: NS,
+        }, () => h(ConfigPanel, { t })))
+      },
+    }
+  },
+})

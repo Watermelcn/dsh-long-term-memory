@@ -178,11 +178,32 @@ def cmd_ingest(store, args):
 
 
 def cmd_status(store, _args):
+    """插件详情页展示用的状态：条数、快照数、最近事实、上次回填时间。"""
+    try:
+        rows = store.conn.execute(
+            "SELECT content, kind, updated_at FROM memories "
+            "WHERE superseded_by IS NULL ORDER BY updated_at DESC LIMIT 5"
+        ).fetchall()
+        recent = [
+            {"content": r["content"], "kind": r["kind"], "updated_at": r["updated_at"]}
+            for r in rows
+        ]
+    except Exception:
+        recent = []
+    last_ingest_at = None
+    try:
+        checkpoint = STATE_FILE.parent / "checkpoint_state.json"
+        if checkpoint.exists():
+            last_ingest_at = int(checkpoint.stat().st_mtime)
+    except Exception:
+        pass
     return {
         "dbPath": str(DEFAULT_DB),
         "provider": os.environ.get("MEMORY_PROVIDER", "onnx"),
         "count": store.count(),
         "snapshots": store.num_snapshots(),
+        "recent": recent,
+        "lastIngestAt": last_ingest_at,
     }
 
 
