@@ -1,16 +1,18 @@
 {
   "name": "@local/dsh-long-term-memory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
-  "description": "Cross-session long-term memory backed by local bge-m3 ONNX embeddings and SQLite.",
+  "description": "Cross-session long-term memory backed by local bge-m3 ONNX embeddings and SQLite. Adds a config panel in the plugin detail page for toggling auto backfill.",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "checkpoint.js", "cordis.patch.yml", "locale/*.json", "docs", "python/*.py", "icon.svg", "README.md"],
+  "files": ["index.js", "client.js", "checkpoint.js", "cordis.patch.yml", "locale/*.json", "docs", "python/*.py", "icon.svg", "README.md"],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" }
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
   }
 }

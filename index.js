@@ -15,12 +15,14 @@ import { runCheckpoint } from "./checkpoint.js";
 
 const execFileAsync = promisify(execFile);
 
-export const inject = ["tools", "systemPrompt"];
+export const inject = ["tools", "systemPrompt", "webServer"];
 
 const HERE = resolve(new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 const CLI = join(HERE, "python", "cli.py");
 const POC = resolve(HERE, "..", "mem0-poc");
 const DEFAULT_DB = "~/.dsh/long-term-memory/memories.sqlite";
+/** 插件详情页配置面板读取/切换开关用的本地路由。 */
+const ROUTE = "/plugins/long-term-memory/status";
 
 /** 由插件 Config 注入，缺省值在这里兜底（Config 形状见文末）。 */
 const DEFAULTS = {
@@ -436,4 +438,82 @@ export function apply(ctx, config) {
       if (bootTimer) { clearTimeout(bootTimer); }
     };
   }, "long-term-memory: auto ingest scheduler");
+
+  // ---- 阶段4：插件详情页配置面板 ----
+  // bundle 级 `plugins.bundle.config` slot 不携带 form（formFor 只给 row/item），
+  // 所以开关的读写走本插件自己的 webServer 路由；写回用 configEditor 改 profile
+  // 的 row config（skill 明确要求，禁止直接写 cordis.patch.yml）。
+  ctx.effect(() => {
+    const cfg = current();
+    const send = (res, payload, code = 200) => {
+      res.statusCode = code;
+      res.setHeader("content-type", "application/json; charset=utf-8");
+      res.setHeader("cache-control", "no-store");
+      res.end(JSON.stringify(payload));
+    };
+    const editor = ctx.get?.("configEditor");
+    const entry = ctx.fiber?.entry;
+
+    try {
+      return ctx.webServer.register({
+        kind: "exact",
+        path: ROUTE,
+        handler: async (req, res) => {
+          try {
+            if (req.method === "GET" || req.method === "HEAD") {
+              const result = await callCli(ctx, cfg, "status", {});
+              send(res, {
+                ok: true,
+                autoIngest: Boolean(cfg.autoIngest),
+                dbPath: result.dbPath,
+                provider: result.provider,
+                count: result.count ?? 0,
+                snapshots: result.snapshots ?? 0,
+                recent: Array.isArray(result.recent) ? result.recent : [],
+                lastIngestAt: result.lastIngestAt ?? null,
+              });
+              return;
+            }
+            if (req.method === "POST") {
+              // 读请求体（有界）
+              const chunks = [];
+              let size = 0;
+              for await (const chunk of req) {
+                size += chunk.length;
+                if (size > 4096) break;
+                chunks.push(chunk);
+              }
+              let body = {};
+              try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
+              catch { send(res, { ok: false, error: "BAD_JSON" }, 400); return; }
+              const value = body.autoIngest;
+              if (typeof value !== "boolean") {
+                send(res, { ok: false, error: "autoIngest 必须是 boolean" }, 400);
+                return;
+              }
+              if (editor === undefined || entry === undefined) {
+                send(res, {
+                  ok: false,
+                  error: "NO_CONFIG_EDITOR",
+                  detail: "此 profile 不支持保存配置（configEditor/fiber.entry 不可用）",
+                }, 200);
+                return;
+              }
+              await editor.edit(entry, (cur) => ({ ...(cur ?? {}), autoIngest: value }));
+              send(res, { ok: true, autoIngest: value, restarting: true });
+              return;
+            }
+            res.statusCode = 405;
+            res.setHeader("allow", "GET, POST");
+            res.end();
+          } catch (error) {
+            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+          }
+        },
+      }, "long-term-memory: config panel route");
+    } catch (error) {
+      warn("配置路由注册失败：" + String(error?.message ?? error));
+      return () => {};
+    }
+  }, "long-term-memory: config panel route effect");
 }
