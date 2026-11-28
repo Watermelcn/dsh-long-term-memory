@@ -16,12 +16,28 @@
 | `memory_delete` | 按 id 删除（留快照） |
 | `profile_get` | 读取画像纲要（通常已随系统提示注入，无需主动调用） |
 | `profile_update` | 新增/修改画像条目 |
+| `ingest`（内部） | 从会话日志抽取事实入库（自动回填用，不直接暴露给模型） |
 
 ## 存储
 
 - 数据库：`~/.dsh/long-term-memory/memories.sqlite`（可用 `dbPath` 配置）
-- 向量模型：`../mem0-poc/models/bge-m3`（bge-m3 ONNX，2.13GB，随进程加载，无常驻服务）
-- 所有逻辑在 `../mem0-poc/memory_store.py`，插件只做 CLI 包装与 DSH 注册。
+- 向量模型：`python/models/bge-m3`（bge-m3 ONNX，2.13GB，**不入库**，下载方式见 README）
+  可用 `modelPath` 或 `MEMORY_MODEL_DIR` 指向别处
+- 核心引擎 `python/memory_store.py` 已随本仓库自包含（SQLite + embedding + 去重 + 快照），
+  插件只做 CLI 包装与 DSH 注册。
+
+## 自动回填（阶段3）
+
+详情页开关打开后，调度器从 DSH 会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`）
+增量抽取长期事实：watermark 用日志行全局递增 seq，存在 `checkpoint_state.json`，
+崩溃后接着上次位置继续、不重复抽取。每轮最多处理 `maxSessionsPerRun` 个会话、
+每会话最多取 `checkpointBatchSize` 条，摊薄 LLM 账单。
+
+- 触发：turn/end 与 agent 空闲后 debounce `checkpointDebounceSeconds` 秒；
+  另有 `checkpointIntervalMinutes` 定时兜底；插件启动 15 秒后跑首轮。
+- 详情页状态面板显示：记忆条数、快照数、上次回填时间、最近 5 条事实，
+  以及开关。切换开关即时生效（无需重启插件）。
+- 开关默认 `false`；开启后「抽取事实/模糊判定」会调用在线 LLM（MiniMax），产生费用。
 
 ## 配置（bundle config）
 
@@ -36,8 +52,12 @@
 | `userId` | `default` | 跨会话隔离主键 |
 | `sectionEnabled` | `true` | 是否注入画像 section |
 | `sectionOrder` | `500` | section 排序权重 |
+| `autoIngest` | `false` | 自动回填开关（详情页可切） |
+| `modelPath` | 自动探测 | bge-m3 ONNX 模型目录 |
+| `checkpointBatchSize` / `maxSessionsPerRun` | `40` / `3` | 每轮抽取成本上限 |
+| `checkpointIntervalMinutes` / `checkpointDebounceSeconds` | `30` / `20` | 定时兜底 / 触发合并延迟 |
 
 ## 隐私
 
-文本只在本地处理：embedding 走本机 ONNX 模型，数据库落在本机磁盘。
-Python CLI 不联网、不上传任何内容。
+embedding 走本机 ONNX 模型，数据库落本机磁盘。不开启自动回填时 Python CLI 不联网。
+开启自动回填后，仅抽取/判定两步调用在线 LLM（MiniMax），发送近期会话文本片段。

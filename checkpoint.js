@@ -16,6 +16,35 @@ import { homedir } from "node:os";
 const SESSION_ROOT = join(homedir(), ".dsh", "sessions");
 const LOG_NAME = "session.v4.jsonl.zstd";
 const MAX_DECOMPRESSED = 256 * 1024 * 1024;
+const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
+
+/**
+ * 解压日志：会话日志是增量追加的「多帧 zstd」拼接文件。
+ * node v24 的 zstdDecompressSync 只解第一帧（只有 session header），
+ * v26 才解全部帧。为跨版本一致，按 zstd 帧魔数扫描并逐帧解压后拼接。
+ */
+function decompressLog(raw) {
+  const starts = [];
+  for (let i = 0; i + 4 <= raw.length; i++) {
+    if (raw[i] === ZSTD_MAGIC[0] && raw[i + 1] === ZSTD_MAGIC[1] &&
+        raw[i + 2] === ZSTD_MAGIC[2] && raw[i + 3] === ZSTD_MAGIC[3]) starts.push(i);
+  }
+  if (starts.length <= 1) {
+    // 单帧（或空文件）：直接整体解压即可
+    return zstdDecompressSync(raw, { maxOutputLength: MAX_DECOMPRESSED }).toString("utf8");
+  }
+  const chunks = [];
+  let total = 0;
+  for (let k = 0; k < starts.length; k++) {
+    const s = starts[k];
+    const e = k + 1 < starts.length ? starts[k + 1] : raw.length;
+    const frame = zstdDecompressSync(raw.subarray(s, e));
+    total += frame.length;
+    if (total > MAX_DECOMPRESSED) throw new Error("decompressed log too large");
+    chunks.push(frame.toString("utf8"));
+  }
+  return chunks.join("");
+}
 
 /** 递归找所有 session.v4.jsonl.zstd（session 日志真相源）。 */
 export function findSessionLogs(root = SESSION_ROOT) {
@@ -38,8 +67,7 @@ export function findSessionLogs(root = SESSION_ROOT) {
 export function readLog(file) {
   let text;
   try {
-    const buf = zstdDecompressSync(readFileSync(file), { maxOutputLength: MAX_DECOMPRESSED });
-    text = buf.toString("utf8");
+    text = decompressLog(readFileSync(file));
   } catch {
     return null; // 正在写入的部分文件：跳过，下次 tick 重试
   }
