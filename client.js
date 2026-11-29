@@ -81,9 +81,8 @@ window.__ModuleLoader__.load({
       'accent': 'state-business-primary',
     }
     const token = (name, fallback) => 'var(--dsw-alias-' + (ALIAS[name] || name) + ', ' + fallback + ')'
-    // 详情页宿主渲染的 meta.description（cardDesc）用 13px / 18px；
-    // 面板说明文字对齐到同一档，避免和头部描述看着像两种字体。
-    const HINT = { fontSize: '13px', lineHeight: '18px' }
+    // 详情页说明性文字统一用 12px / 18px（宿主 guideHint / templateHint 同款）
+    const HINT = { fontSize: '12px', lineHeight: '18px' }
     // 后端 status.lastIngestAt 是 Unix 秒（Python int(st_mtime)），JS Date 需要毫秒。
     // 兼容：10 位秒乘 1000；13 位毫秒直接用。秒/毫秒错位会显示成 1970。
     const clock = (sec) => {
@@ -172,7 +171,7 @@ window.__ModuleLoader__.load({
       },
       h('div', { style: { flex: '1 1 auto' } },
         h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, t('autoIngest')),
-        h('div', { style: { ...HINT, color: token('text-secondary', 'inherit') } }, t('autoHint')),
+        h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('autoHint')),
         state.saveError ? h('div', { style: { ...HINT, color: token('text-danger', '#CE5A5A'), marginTop: '4px' } }, state.saveError) : null,
         state.saved ? h('div', { style: { ...HINT, color: token('text-success', '#3FA46A'), marginTop: '4px' } }, t('saved')) : null),
       h('button', {
