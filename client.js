@@ -68,7 +68,21 @@ window.__ModuleLoader__.load({
       },
     }
 
-    const token = (name, fallback) => 'var(--dsw-alias-' + name + ', ' + fallback + ')'
+    // 宿主详情页实际使用的 alias 变量是 label-* / state-* / border-l4；
+    // 早先用的 text-* / border-base / accent 在宿主里根本不存在，会全部回退成
+    // inherit，导致说明文字颜色和字号与详情页其余文字不一致。这里集中映射。
+    const ALIAS = {
+      'text-primary': 'label-primary',
+      'text-secondary': 'label-secondary',
+      'text-tertiary': 'label-tertiary',
+      'text-danger': 'state-error-primary',
+      'text-success': 'state-success-primary',
+      'border-base': 'border-l4',
+      'accent': 'state-business-primary',
+    }
+    const token = (name, fallback) => 'var(--dsw-alias-' + (ALIAS[name] || name) + ', ' + fallback + ')'
+    // 详情页说明性文字统一用 12px / 18px（宿主 guideHint / templateHint 同款）
+    const HINT = { fontSize: '12px', lineHeight: '18px' }
     // 后端 status.lastIngestAt 是 Unix 秒（Python int(st_mtime)），JS Date 需要毫秒。
     // 兼容：10 位秒乘 1000；13 位毫秒直接用。秒/毫秒错位会显示成 1970。
     const clock = (sec) => {
@@ -84,7 +98,7 @@ window.__ModuleLoader__.load({
       return h('div', {
         style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '92px' },
       },
-      h('div', { style: { fontSize: '11px', color: token('text-tertiary', 'inherit') } }, props.label),
+      h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, props.label),
       h('div', { style: { fontSize: '15px', fontWeight: '600', color: token('text-primary', 'inherit') } }, props.value))
     }
 
@@ -125,11 +139,11 @@ window.__ModuleLoader__.load({
 
       const payload = state.payload
       if (state.phase === 'loading' || !payload) {
-        return h('div', { style: { fontSize: '12px', color: token('text-secondary', 'inherit') } }, t('loading'))
+        return h('div', { style: { ...HINT, color: token('text-secondary', 'inherit') } }, t('loading'))
       }
       if (!payload.ok) {
         return h('div', null,
-          h('div', { style: { fontSize: '12px', color: token('text-danger', '#CE5A5A'), marginBottom: '8px' } }, t('loadFailed') + ': ' + String(payload.error || '')),
+          h('div', { style: { ...HINT, color: token('text-danger', '#CE5A5A'), marginBottom: '8px' } }, t('loadFailed') + ': ' + String(payload.error || '')),
           h('button', { type: 'button', onClick: load, style: btnStyle() }, t('retry')))
       }
 
@@ -144,7 +158,7 @@ window.__ModuleLoader__.load({
       // 标题+副标题
       h('div', null,
         h('div', { style: { fontSize: '15px', fontWeight: '600' } }, t('title')),
-        h('div', { style: { fontSize: '11px', marginTop: '4px', color: token('text-tertiary', 'inherit') } }, t('subtitle'))),
+        h('div', { style: { ...HINT, marginTop: '4px', color: token('text-tertiary', 'inherit') } }, t('subtitle'))),
 
       // 自动回填开关
       h('div', {
@@ -157,9 +171,9 @@ window.__ModuleLoader__.load({
       },
       h('div', { style: { flex: '1 1 auto' } },
         h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, t('autoIngest')),
-        h('div', { style: { fontSize: '11px', color: token('text-tertiary', 'inherit'), lineHeight: '1.5' } }, t('autoHint')),
-        state.saveError ? h('div', { style: { fontSize: '11px', color: token('text-danger', '#CE5A5A'), marginTop: '4px' } }, state.saveError) : null,
-        state.saved ? h('div', { style: { fontSize: '11px', color: token('text-success', '#3FA46A'), marginTop: '4px' } }, t('saved')) : null),
+        h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('autoHint')),
+        state.saveError ? h('div', { style: { ...HINT, color: token('text-danger', '#CE5A5A'), marginTop: '4px' } }, state.saveError) : null,
+        state.saved ? h('div', { style: { ...HINT, color: token('text-success', '#3FA46A'), marginTop: '4px' } }, t('saved')) : null),
       h('button', {
         type: 'button', onClick: toggle, disabled: Boolean(state.saving),
         style: {
@@ -182,12 +196,12 @@ window.__ModuleLoader__.load({
       h('div', null,
         h('div', { style: { fontSize: '12px', fontWeight: '600', marginBottom: '6px' } }, t('recent')),
         recent.length === 0
-          ? h('div', { style: { fontSize: '11px', color: token('text-tertiary', 'inherit') } }, t('empty'))
-          : h('ul', { style: { margin: 0, paddingLeft: '18px', fontSize: '12px', lineHeight: '1.7' } },
+          ? h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('empty'))
+          : h('ul', { style: { margin: 0, paddingLeft: '18px', ...HINT, color: token('text-secondary', 'inherit') } },
               recent.map((r, i) => h('li', { key: String(r.updated_at ?? i) }, String(r.content || ''))))),
 
       // 存储信息
-      h('div', { style: { fontSize: '11px', color: token('text-tertiary', 'inherit'), wordBreak: 'break-all' } },
+      h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit'), wordBreak: 'break-all' } },
         t('dbPath') + ': ' + String(payload.dbPath || ''))
       )
     }

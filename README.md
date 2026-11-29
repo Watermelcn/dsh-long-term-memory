@@ -20,18 +20,23 @@ DSH host-only bundle：跨会话长期记忆（阶段 1–5 全部完成）。
 
 ## 依赖（环境准备）
 
-- **Python 3.10+**（开发机用 3.14）；需 pip 安装三个包：
-  ```
-  pip install onnxruntime numpy tokenizers
-  ```
-- **bge-m3 ONNX 模型**（约 2.13GB，不入库，见下节）
+- **Python 3.10+**（开发机用 3.14）。
+- **Embedding 后端二选一**（见下节）：
+  - `onnx`（默认，推荐）：pip 装 `onnxruntime numpy tokenizers`，模型放本地。
+  - `ollama`（备选）：本机装 Ollama 并导入 bge-m3 GGUF，无需 pip 装 onnxruntime。
 - 自动回填额外需要：DSH 会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`）
   与凭据文件 `~/.dsh/.credentials.yaml` 中的 `MINIMAX_PSO_API_KEY`（抽取/判定用）。
   不开启自动回填时不需要 LLM key。
 
-## 模型下载（大文件不入库）
+## 模型与 Embedding 后端（二选一）
 
-ONNX 模型体积约 2.13GB，**按惯例不放进 Git 仓库**。两种方式二选一：
+插件支持两种本地 embedding 后端，向量维度一致（1024），索引可跨后端复用；
+切换只需改配置 `provider`，不用重建记忆库。
+
+### 方案 A：ONNX（默认，推荐）
+
+本机实测 4 条短文本约 0.13s，进程内运行、无常驻服务。模型约 2.13GB，
+**按惯例不放进 Git 仓库**。获取方式：
 
 1. 从 ModelScope 下载 BAAI/bge-m3 的 ONNX 版，放到
    `python/models/bge-m3/`（须含 `model.onnx`、`model.onnx_data`、`tokenizer.json`）：
@@ -43,7 +48,28 @@ ONNX 模型体积约 2.13GB，**按惯例不放进 Git 仓库**。两种方式�
    `MEMORY_MODEL_DIR` 指定。插件按「配置 → 本仓库 python/models → 开发目录 mem0-poc/models」
    的顺序自动探测。
 
-若以后发布到 GitHub，可用 Git LFS 或附一个下载脚本，不要把大文件直接提交进仓库。
+### 方案 B：Ollama（备选）
+
+适合本机已经装了 Ollama、不想再下 2GB ONNX 权重的用户。配置 `provider: ollama`，
+后端走 `http://localhost:11434/api/embed`，默认模型名 `bge-m3-gguf`。
+
+1. 安装 Ollama：https://ollama.com/download
+2. 官方模型库里的 bge-m3：https://ollama.com/library/bge-m3
+   （`ollama pull bge-m3` 走官方源可能很慢；下面的 GGUF + create 更快。）
+3. 更快的导入方式——从 ModelScope 下 GGUF，再用 `ollama create` 导入：
+   ```
+   https://www.modelscope.cn/models/gpustack/bge-m3-GGUF
+   ```
+   选 `bge-m3-Q4_K_M.gguf`（约 418MB），写 `Modelfile`：
+   ```
+   FROM <下载路径>/bge-m3-Q4_K_M.gguf
+   PARAMETER num_ctx 8192
+   ```
+   然后 `ollama create bge-m3-gguf -f Modelfile`。模型名需与配置 `ollamaModel`
+   （默认 `bge-m3-gguf`）一致；若不同，在 bundle config 里改 `ollamaModel`。
+
+若以后发布到 GitHub，大权重文件可用 Git LFS 或附下载脚本，不要把模型直接提交进仓库；
+Ollama 路线则完全不需要在仓库里放模型。
 
 ## 安装
 
@@ -56,8 +82,9 @@ ONNX 模型体积约 2.13GB，**按惯例不放进 Git 仓库**。两种方式�
 |---|---|---|
 | `pythonPath` | 自动探测 | Python 可执行文件；留空依次试 `MEMORY_PYTHON`、PATH 上的 python |
 | `dbPath` | `~/.dsh/long-term-memory/memories.sqlite` | 数据库路径 |
-| `provider` | `onnx` | `onnx` 或 `ollama`（Ollama 已卸载，仅留接口兼容） |
-| `modelPath` | 自动探测 | bge-m3 ONNX 模型目录 |
+| `provider` | `onnx` | `onnx`（默认，进程内）或 `ollama`（走 localhost:11434） |
+| `modelPath` | 自动探测 | bge-m3 ONNX 模型目录（仅 `provider=onnx` 用） |
+| `ollamaModel` | `bge-m3-gguf` | Ollama 模型名（仅 `provider=ollama` 用） |
 | `minScore` | `0.55` | 检索最低相似度（实测能挡住无关查询） |
 | `topK` | `5` | 检索返回条数 |
 | `profileMaxChars` | `1200` | 画像纲要最大字符数 |
@@ -72,7 +99,7 @@ ONNX 模型体积约 2.13GB，**按惯例不放进 Git 仓库**。两种方式�
 
 ## 隐私
 
-embedding 走本机 ONNX 模型、数据库落本机磁盘；不开启自动回填时 CLI 完全不联网。
+embedding 走本机（ONNX 模型或本地 Ollama 服务）、数据库落本机磁盘；不开启自动回填时 CLI 完全不联网。
 开启自动回填后，仅「抽取事实」与「模糊判定」两步会调用在线 LLM（MiniMax），
 发送的是会话近期文本片段；可在 `llm_client.py` 更换端点/模型。
 
