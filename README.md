@@ -17,7 +17,7 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 | `checkpoint.js` | 增量调度器：解压会话日志、按全局 seq 增量抽取、控制每轮成本 |
 | `python/cli.py` | 一行 JSON 进、一行 JSON 出的 CLI（add/search/update/delete/profile_*/ingest/status） |
 | `python/memory_store.py` | 核心存储引擎（本仓库自包含） |
-| `python/llm_client.py` | LLM 客户端（默认经宿主桥接跑 hy4flash，抽取/模糊判定用；MiniMax 直连留作 fallback） |
+| `python/llm_client.py` | LLM 客户端（默认经宿主桥接跑 hy4flash；`custom` 支持 openai / anthropic 两种 API 格式） |
 | `cordis.patch.yml` | bundle 注册片段 + 默认配置 |
 
 ## 依赖（环境准备）
@@ -27,27 +27,35 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
   - `onnx`（默认，推荐）：pip 装 `onnxruntime numpy tokenizers`，模型放本地。
   - `ollama`（备选）：本机装 Ollama 并导入 bge-m3 GGUF，无需 pip 装 onnxruntime。
 - 自动回填额外需要：DSH 会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`），
-  以及一个可用的 LLM 后端（三选一，见下节）。不开启自动回填时不需要 LLM。
+  以及一个可用的 LLM 后端（二选一，见下节）。不开启自动回填时不需要 LLM。
 
-## LLM 后端（三选一）
+## LLM 后端（二选一）
 
-自动回填的「抽取事实」与「模糊判定」两步要调 LLM。三种后端：
+自动回填的「抽取事实」与「模糊判定」两步要调 LLM。两种后端：
 
 | `llmBackend` | 说明 | 需要的凭据 |
 |---|---|---|
-| `host`（默认） | 复用 DSH 自身的模型通道（如 workbuddy / hy4flash）。插件用 `ctx.get("llm")` 调用，Python 子进程回调宿主本地桥接路由（随机 token 鉴权），**无需任何额外 API key**。 | 无（用 DSH 已有订阅） |
-| `custom` | 用户自带服务的 **OpenAI 兼容** `chat/completions` 端点：DeepSeek、OpenAI/ChatGPT、Azure、本地 vLLM/Ollama、或任何类 workbuddy 的网关注入点都适用。 | 你自己的 key |
-| `direct` | 内置 MiniMax 直连 fallback。 | `~/.dsh/.credentials.yaml` 里的 `MINIMAX_PSO_API_KEY` |
+| `host`（默认） | **即 workbuddy 桥接通道**：复用 DSH 自身的模型订阅（provider=workbuddy，默认 hy4flash）。插件用 `ctx.get("llm")` 调用，Python 子进程回调宿主本地桥接路由（随机 token 鉴权），**无需任何额外 API key**。模型 id 由 `llmModel` 配置。 | 无（用 DSH 已有订阅） |
+| `custom` | 用户自带服务，支持两种 API 格式（由 `llmApiFormat` 选择）：**openai**（`chat/completions`，Bearer）适用 DeepSeek / OpenAI(ChatGPT) / Azure / vLLM / 本地 Ollama；**anthropic**（`/v1/messages`，x-api-key + anthropic-version）适用 Anthropic / MiniMax 等兼容端点或类 workbuddy 的网关注入点。 | 你自己的 key |
 
 `custom` 用法（key 本体**不写进配置、不进日志**，只写引用名）：
 
 ```yaml
-# 在 bundle config 里
+# OpenAI 兼容格式（DeepSeek 示例）
 llmBackend: custom
-llmBaseUrl: https://api.deepseek.com        # OpenAI 兼容基址，也可 https://api.openai.com/v1 等
-llmModel: deepseek-chat                     # 该服务上的模型 id
-apiKeyEnv: DEEPSEEK_API_KEY                 # 方式一：key 所在的环境变量名
-# apiKeyCred: DEEPSEEK_PSO_API_KEY          # 方式二：~/.dsh/.credentials.yaml 里的键名（二选一）
+llmApiFormat: openai
+llmBaseUrl: https://api.deepseek.com       # 也可 https://api.openai.com/v1 等
+llmModel: deepseek-chat                    # 该服务上的模型 id
+apiKeyEnv: DEEPSEEK_API_KEY                # 方式一：key 所在的环境变量名
+# apiKeyCred: DEEPSEEK_PSO_API_KEY         # 方式二：~/.dsh/.credentials.yaml 里的键名（二选一）
+```
+```yaml
+# Anthropic messages 格式（MiniMax / Anthropic 示例）
+llmBackend: custom
+llmApiFormat: anthropic
+llmBaseUrl: https://api.minimax.cn/anthropic  # 拼出 .../v1/messages
+llmModel: MiniMax-M3.1-Flash
+apiKeyEnv: MINIMAX_API_KEY
 ```
 
 Python 侧读取顺序：`MEMORY_LLM_API_KEY` 环境变量 → `apiKeyEnv` 指向的环境变量 →
@@ -122,9 +130,10 @@ Ollama 路线则完全不需要在仓库里放模型。
 | `maxSessionsPerRun` | `3` | 每轮最多处理几个会话（摊薄账单） |
 | `checkpointIntervalMinutes` | `30` | 定时兜底周期 |
 | `checkpointDebounceSeconds` | `20` | turn/end 后合并触发延迟 |
-| `llmBackend` | `host` | `host`（默认，宿主桥接无需 key）/ `custom`（用户自带 OpenAI 兼容服务）/ `direct`（MiniMax 直连 fallback） |
-| `llmModel` | `hy4flash` | 宿主模型 id；`custom` 下改为该服务的模型（如 `deepseek-chat`） |
-| `llmBaseUrl` | 空 | 仅 `custom`：`chat/completions` 的基址（如 `https://api.deepseek.com`） |
+| `llmBackend` | `host` | `host`（默认，workbuddy 桥接无需 key）/ `custom`（用户自带服务） |
+| `llmModel` | `hy4flash` | 宿主 workbuddy 通道模型 id；`custom` 下改为该服务的模型（如 `deepseek-chat`） |
+| `llmBaseUrl` | 空 | 仅 `custom`：API 基址（`openai` 拼 `/chat/completions`，`anthropic` 拼 `/v1/messages`） |
+| `llmApiFormat` | `openai` | 仅 `custom`：`openai`（chat/completions，Bearer）或 `anthropic`（/v1/messages，x-api-key） |
 | `apiKeyEnv` | 空 | 仅 `custom`：API key 所在环境变量名（不写 key 本体） |
 | `apiKeyCred` | 空 | 仅 `custom`：`~/.dsh/.credentials.yaml` 中 key 的键名（与 `apiKeyEnv` 二选一） |
 | `llmExtractMaxTokens` | `2500` | 抽取输出预算（thinking 会占用，需留余量） |
@@ -133,11 +142,10 @@ Ollama 路线则完全不需要在仓库里放模型。
 ## 隐私
 
 embedding 走本机（ONNX 模型或本地 Ollama 服务）、数据库落本机磁盘；不开启自动回填时 CLI 完全不联网。
-开启自动回填后，仅「抽取事实」与「模糊判定」两步调用 LLM：默认走**宿主桥接**，
-由 DSH 用自身订阅通道跑 hy4flash，桥接路由有启动随机 token 鉴权，插件与 Python
-子进程都不持有 API key，发送的是会话近期文本片段。切 `llmBackend: custom/direct`
-才使用外部服务：前者用你自己的 key（只写引用名，现场读取不回显），后者走 MiniMax
-直连（需 DSH 凭据文件）。
+开启自动回填后，仅「抽取事实」与「模糊判定」两步调用 LLM：默认走**宿主桥接
+（workbuddy 通道）**，由 DSH 用自身订阅跑 hy4flash，桥接路由有启动随机 token 鉴权，
+插件与 Python 子进程都不持有 API key，发送的是会话近期文本片段。切
+`llmBackend: custom` 才使用外部服务，用你自己的 key（只写引用名，现场读取不回显）。
 
 两个本地路由都做了鉴权：状态/配置路由只接受同源本地页面请求（非法 Origin 返回 403），
 LLM 桥接路由必须带启动随机 token（缺失返回 401），防止本机其他进程盗用订阅额度或改配置。

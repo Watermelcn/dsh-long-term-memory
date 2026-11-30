@@ -48,13 +48,14 @@ const DEFAULTS = {
   maxSessionsPerRun: 3,           // 每轮最多处理几个会话（摊薄 LLM 账单）
   checkpointIntervalMinutes: 30,  // 定时兜底周期（分钟）
   checkpointDebounceSeconds: 20,  // turn/end 后延迟合并触发（秒）
-  // 阶段12 LLM 后端：host 桥接复用 workbuddy 订阅（hy4flash），不另存 key
-  llmBackend: "host",             // host=经宿主 ctx.llm 桥接 / direct=Python 直连 MiniMax（旧路径）
-  llmModel: "hy4flash",           // 宿主 provider=workbuddy 下的模型 id
+  // 阶段12 LLM 后端：host 桥接复用 DSH 自带 workbuddy 订阅，不另存 key
+  llmBackend: "host",             // host=经宿主 ctx.llm 桥接（workbuddy 订阅）/ custom=自带服务
+  llmModel: "hy4flash",           // 宿主 provider=workbuddy 下的模型 id（custom 下为该服务模型 id）
   llmExtractMaxTokens: 2500,      // 抽取输出预算（含 thinking）
   llmJudgeMaxTokens: 64,          // 判定输出预算（thinking 会占用，需留余量）
-  // 阶段16：用户自带 LLM（llmBackend: custom）——OpenAI 兼容 chat/completions 端点
+  // 阶段17：用户自带 LLM（llmBackend: custom），支持两种 API 格式
   llmBaseUrl: "",                 // 如 https://api.deepseek.com / https://api.openai.com/v1
+  llmApiFormat: "openai",         // custom 的 API 格式：openai=chat/completions / anthropic=/v1/messages
   apiKeyEnv: "",                  // API key 所在的环境变量名（key 本体不写进配置）
   apiKeyCred: "",                 // 或凭据文件中的键名（~/.dsh/.credentials.yaml）
   // 阶段13 去重阈值：>=0.85 直接合并；[0.80,0.85) 才调 judge；<0.80 新增。
@@ -165,8 +166,9 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_LLM_MODEL = config.llmModel;
     env.MEMORY_LLM_EXTRACT_MAX_TOKENS = String(config.llmExtractMaxTokens);
     env.MEMORY_LLM_JUDGE_MAX_TOKENS = String(config.llmJudgeMaxTokens);
-    // 用户自带服务：base_url / 模型 / key 引用只经配置传入，key 本体不进配置与日志。
+    // 用户自带服务：base_url / 格式 / 模型 / key 引用只经配置传入，key 本体不进配置与日志。
     env.MEMORY_LLM_BASE_URL = String(config.llmBaseUrl ?? "");
+    env.MEMORY_LLM_API_FORMAT = String(config.llmApiFormat ?? "openai");
     env.MEMORY_LLM_API_KEY_ENV = String(config.apiKeyEnv ?? "");
     env.MEMORY_LLM_API_KEY_CRED = String(config.apiKeyCred ?? "");
     if (config.llmBackend === "host") {
