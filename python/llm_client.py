@@ -1,13 +1,15 @@
 """LLM 客户端：长期记忆抽取与模糊地带语义判定。
 
-三种后端（由环境变量 MEMORY_LLM_BACKEND 选择）：
-- host：回调宿主插件的本地桥接路由（MEMORY_LLM_BRIDGE_URL），复用 workbuddy
-  订阅通道跑 hy4flash。凭据由宿主持有，Python 侧不接触任何 key。
-- custom：用户自带服务的 OpenAI 兼容 chat/completions 端点（DeepSeek / OpenAI /
-  其它兼容服务）。base_url 与 model 走配置，API key 只从环境变量或凭据文件现场
-  读取，绝不写进源码/命令/日志/配置。
-- direct：直连 MiniMax anthropic-messages 端点（旧 fallback），凭据
-  MINIMAX_PSO_API_KEY 每次调用现场从 ~/.dsh/.credentials.yaml 读取。
+两种后端（由环境变量 MEMORY_LLM_BACKEND 选择，默认 host）：
+- host：回调宿主插件的本地桥接路由（MEMORY_LLM_BRIDGE_URL），复用 DSH 自身的
+  workbuddy 订阅通道跑 hy4flash。凭据由宿主持有，Python 侧不接触任何 key。
+  配置里的 llmModel / provider 由插件经桥接路由传给宿主。
+- custom：用户自带的服务，支持两种 API 格式（由 MEMORY_LLM_API_FORMAT 选择）：
+  - openai（默认）：POST {base}/chat/completions，Authorization: Bearer
+  - anthropic：POST {base}/v1/messages，x-api-key + anthropic-version: 2023-06-01
+  适用于 DeepSeek / OpenAI(ChatGPT) / Anthropic / 类 workbuddy 网关注入点。
+  base_url 与 model 走配置，API key 只从环境变量或凭据文件现场读取，绝不写进
+  源码/命令/日志/配置。
 
 仅用标准库 urllib，不引入新依赖。
 """
@@ -17,8 +19,6 @@ import re
 import urllib.request
 from pathlib import Path
 
-DEFAULT_MODEL = "MiniMax-M3.1-Flash"
-ENDPOINT = "https://api.minimax.cn/anthropic/v1/messages"
 CRED = Path.home() / ".dsh" / ".credentials.yaml"
 
 KINDS = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
@@ -49,20 +49,6 @@ JUDGE_SYSTEM = """判断两句中文记忆的语义关系，只输出一个词�
 - different: 两个不同的事实
 - contradiction: 语义冲突矛盾（包括肯定 vs 否定，如"我玩A股"与"我不玩A股"）
 不要输出任何其他文字。"""
-
-
-def _api_key():
-    key = os.environ.get("MINIMAX_PSO_API_KEY")
-    if key:
-        return key
-    try:
-        text = CRED.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise RuntimeError(f"无法读取凭据文件: {exc}") from exc
-    m = re.search(r"MINIMAX_PSO_API_KEY:\s*(\S+)", text)
-    if not m:
-        raise RuntimeError("凭据文件中找不到 MINIMAX_PSO_API_KEY")
-    return m.group(1).strip()
 
 
 def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
@@ -119,15 +105,9 @@ def _custom_api_key() -> str:
     raise RuntimeError("custom 后端缺少 API key：请配置 apiKeyEnv / apiKeyCred 或环境变量 MEMORY_LLM_API_KEY")
 
 
-def _chat_custom(system: str, user_text: str, max_tokens: int) -> str:
-    """用户自带服务的 OpenAI 兼容 chat/completions 端点。"""
-    base = os.environ.get("MEMORY_LLM_BASE_URL", "").strip().rstrip("/")
-    if not base:
-        raise RuntimeError("custom 后端缺少 baseUrl")
+def _chat_custom_openai(system: str, user_text: str, max_tokens: int, base: str, model: str) -> str:
+    """OpenAI 兼容 chat/completions 格式。"""
     url = base if base.endswith("/chat/completions") else base + "/chat/completions"
-    model = os.environ.get("MEMORY_LLM_MODEL", "").strip()
-    if not model:
-        raise RuntimeError("custom 后端缺少 model")
     body = json.dumps({
         "model": model,
         "max_tokens": max_tokens,
@@ -149,44 +129,57 @@ def _chat_custom(system: str, user_text: str, max_tokens: int) -> str:
         data = json.loads(resp.read().decode("utf-8"))
     choices = data.get("choices") or []
     if not choices:
-        raise RuntimeError("custom 后端返回空 choices: " + str(data.get("error", "")))
+        raise RuntimeError("custom(openai) 返回空 choices: " + str(data.get("error", "")))
     return str(choices[0].get("message", {}).get("content") or "").strip()
 
 
-def _chat_direct(system: str, user_text: str, max_tokens: int) -> str:
-    """直连 MiniMax anthropic-messages 端点（旧路径，作为 fallback）。"""
-    body = json.dumps(
-        {
-            "model": os.environ.get("MEMORY_LLM_MODEL", DEFAULT_MODEL),
-            "max_tokens": max_tokens,
-            "system": system,
-            "messages": [{"role": "user", "content": user_text}],
-        }
-    ).encode("utf-8")
+def _chat_custom_anthropic(system: str, user_text: str, max_tokens: int, base: str, model: str) -> str:
+    """Anthropic messages 格式：POST {base}/v1/messages，x-api-key + anthropic-version。"""
+    url = base if base.endswith("/v1/messages") else base.rstrip("/") + "/v1/messages"
+    body = json.dumps({
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": [{"role": "user", "content": user_text}],
+    }).encode("utf-8")
     req = urllib.request.Request(
-        ENDPOINT,
+        url,
         data=body,
         headers={
-            "x-api-key": _api_key(),
+            "x-api-key": _custom_api_key(),
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=40) as resp:
+    with urllib.request.urlopen(req, timeout=60) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
     return "".join(parts).strip()
 
 
+def _chat_custom(system: str, user_text: str, max_tokens: int) -> str:
+    """用户自带服务：按 MEMORY_LLM_API_FORMAT 选 openai / anthropic 格式。"""
+    base = os.environ.get("MEMORY_LLM_BASE_URL", "").strip().rstrip("/")
+    if not base:
+        raise RuntimeError("custom 后端缺少 baseUrl")
+    model = os.environ.get("MEMORY_LLM_MODEL", "").strip()
+    if not model:
+        raise RuntimeError("custom 后端缺少 model")
+    fmt = os.environ.get("MEMORY_LLM_API_FORMAT", "openai").strip().lower()
+    if fmt == "anthropic":
+        return _chat_custom_anthropic(system, user_text, max_tokens, base, model)
+    if fmt == "openai":
+        return _chat_custom_openai(system, user_text, max_tokens, base, model)
+    raise RuntimeError(f"未知的 MEMORY_LLM_API_FORMAT: {fmt}（仅支持 openai / anthropic）")
+
+
 def chat(system: str, user_text: str, max_tokens: int = 600) -> str:
-    """按 MEMORY_LLM_BACKEND 分派：host / custom / direct。"""
-    backend = os.environ.get("MEMORY_LLM_BACKEND", "direct")
-    if backend == "host":
-        return _chat_host(system, user_text, max_tokens)
+    """按 MEMORY_LLM_BACKEND 分派：host / custom。"""
+    backend = os.environ.get("MEMORY_LLM_BACKEND", "host").strip().lower()
     if backend == "custom":
         return _chat_custom(system, user_text, max_tokens)
-    return _chat_direct(system, user_text, max_tokens)
+    return _chat_host(system, user_text, max_tokens)
 
 
 def _strip_fence(text: str) -> str:

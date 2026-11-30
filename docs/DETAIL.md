@@ -37,13 +37,14 @@
   另有 `checkpointIntervalMinutes` 定时兜底；插件启动 15 秒后跑首轮。
 - 详情页状态面板显示：记忆条数、快照数、上次回填时间、最近 5 条事实，
   以及开关。切换开关即时生效（无需重启插件）。
-- 开关默认 `false`；开启后「抽取事实/模糊判定」会调用在线 LLM（MiniMax），产生费用。
+- 开关默认 `false`；开启后「抽取事实/模糊判定」会调用 LLM（默认走 DSH 的
+  workbuddy 桥接，也可配自带 API key），产生费用。
 
 ## 配置（bundle config）
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `pythonPath` | 自动探测 | Python 可执行文件；留空则依次试环境变量 `MEMORY_PYTHON`、已知 Python314 路径、PATH 上的 `python` |
+| `pythonPath` | 自动探测 | Python 可执行文件；留空则依次试环境变量 `MEMORY_PYTHON`、PATH 上的 `python`/`python3` |
 | `dbPath` | `~/.dsh/long-term-memory/memories.sqlite` | 数据库路径 |
 | `provider` | `onnx` | `onnx` 或 `ollama`（Ollama 已卸载，仅留接口兼容） |
 | `minScore` | `0.55` | 检索最低相似度，实测 0.55 能挡住无关查询 |
@@ -56,8 +57,12 @@
 | `modelPath` | 自动探测 | bge-m3 ONNX 模型目录 |
 | `checkpointBatchSize` / `maxSessionsPerRun` | `40` / `3` | 每轮抽取成本上限 |
 | `checkpointIntervalMinutes` / `checkpointDebounceSeconds` | `30` / `20` | 定时兜底 / 触发合并延迟 |
+| `llmBackend` / `llmModel` | `host` / `hy4flash` | `host`=workbuddy 桥接（无需 key）；`custom`=自带服务 |
+| `llmBaseUrl` / `llmApiFormat` | 空 / `openai` | 仅 custom：基址与格式（`openai` / `anthropic`） |
+| `apiKeyEnv` / `apiKeyCred` | 空 | 仅 custom：key 的环境变量名或凭据文件键名（不写 key 本体） |
 
 ## 隐私
 
-embedding 走本机 ONNX 模型，数据库落本机磁盘。不开启自动回填时 Python CLI 不联网。
-开启自动回填后，仅抽取/判定两步调用在线 LLM（MiniMax），发送近期会话文本片段。
+embedding 走本机（ONNX 模型或本地 Ollama），数据库落本机磁盘。不开启自动回填时 Python CLI 不联网。
+开启自动回填后，仅抽取/判定两步调用 LLM：默认走 DSH 的 workbuddy 桥接（有随机 token 鉴权），
+或配自带 API key（`custom`，只写引用名现场读取），发送近期会话文本片段。

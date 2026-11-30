@@ -17,8 +17,9 @@
         llmModel: hy4flash
         llmExtractMaxTokens: 2500
         llmJudgeMaxTokens: 64
-        # 阶段16：用户自带 LLM（llmBackend: custom，OpenAI 兼容端点）
+        # 阶段17：用户自带 LLM（llmBackend: custom，openai / anthropic 两种格式）
         llmBaseUrl: ""
+        llmApiFormat: openai
         apiKeyEnv: ""
         apiKeyCred: ""
         # 阶段13：>=0.85 直接合并；[0.80,0.85) 调 LLM 判定；<0.80 新增
