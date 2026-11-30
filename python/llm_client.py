@@ -1,10 +1,13 @@
 """LLM 客户端：长期记忆抽取与模糊地带语义判定。
 
-两种后端（由环境变量 MEMORY_LLM_BACKEND 选择，默认 direct）：
+三种后端（由环境变量 MEMORY_LLM_BACKEND 选择）：
 - host：回调宿主插件的本地桥接路由（MEMORY_LLM_BRIDGE_URL），复用 workbuddy
   订阅通道跑 hy4flash。凭据由宿主持有，Python 侧不接触任何 key。
-- direct：直连 MiniMax anthropic-messages 端点，凭据 MINIMAX_PSO_API_KEY
-  每次调用现场从 ~/.dsh/.credentials.yaml 读取，绝不写进源码/命令/日志。
+- custom：用户自带服务的 OpenAI 兼容 chat/completions 端点（DeepSeek / OpenAI /
+  其它兼容服务）。base_url 与 model 走配置，API key 只从环境变量或凭据文件现场
+  读取，绝不写进源码/命令/日志/配置。
+- direct：直连 MiniMax anthropic-messages 端点（旧 fallback），凭据
+  MINIMAX_PSO_API_KEY 每次调用现场从 ~/.dsh/.credentials.yaml 读取。
 
 仅用标准库 urllib，不引入新依赖。
 """
@@ -76,10 +79,14 @@ def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
             "provider": "workbuddy",
         }
     ).encode("utf-8")
+    headers = {"content-type": "application/json"}
+    token = os.environ.get("MEMORY_LLM_BRIDGE_TOKEN")
+    if token:
+        headers["x-memory-token"] = token
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"content-type": "application/json"},
+        headers=headers,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=100) as resp:
@@ -87,6 +94,63 @@ def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
     if not data.get("ok"):
         raise RuntimeError("LLM 桥接失败: " + str(data.get("error", "unknown")))
     return str(data.get("answer", "")).strip()
+
+
+def _custom_api_key() -> str:
+    """用户自带服务的 API key：只从环境变量或凭据文件现场读取，不回显。"""
+    key = os.environ.get("MEMORY_LLM_API_KEY")
+    if key:
+        return key
+    env_name = os.environ.get("MEMORY_LLM_API_KEY_ENV", "").strip()
+    if env_name:
+        key = os.environ.get(env_name)
+        if key:
+            return key
+    ref = os.environ.get("MEMORY_LLM_API_KEY_CRED", "").strip()
+    if ref:
+        try:
+            text = CRED.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise RuntimeError(f"无法读取凭据文件: {exc}") from exc
+        m = re.search(re.escape(ref) + r":\s*(\S+)", text)
+        if m:
+            return m.group(1).strip()
+        raise RuntimeError(f"凭据文件中找不到 {ref}")
+    raise RuntimeError("custom 后端缺少 API key：请配置 apiKeyEnv / apiKeyCred 或环境变量 MEMORY_LLM_API_KEY")
+
+
+def _chat_custom(system: str, user_text: str, max_tokens: int) -> str:
+    """用户自带服务的 OpenAI 兼容 chat/completions 端点。"""
+    base = os.environ.get("MEMORY_LLM_BASE_URL", "").strip().rstrip("/")
+    if not base:
+        raise RuntimeError("custom 后端缺少 baseUrl")
+    url = base if base.endswith("/chat/completions") else base + "/chat/completions"
+    model = os.environ.get("MEMORY_LLM_MODEL", "").strip()
+    if not model:
+        raise RuntimeError("custom 后端缺少 model")
+    body = json.dumps({
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_text},
+        ],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "authorization": "Bearer " + _custom_api_key(),
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError("custom 后端返回空 choices: " + str(data.get("error", "")))
+    return str(choices[0].get("message", {}).get("content") or "").strip()
 
 
 def _chat_direct(system: str, user_text: str, max_tokens: int) -> str:
@@ -116,10 +180,12 @@ def _chat_direct(system: str, user_text: str, max_tokens: int) -> str:
 
 
 def chat(system: str, user_text: str, max_tokens: int = 600) -> str:
-    """按 MEMORY_LLM_BACKEND 分派：host（默认，切 hy4flash）或 direct（MiniMax）。"""
+    """按 MEMORY_LLM_BACKEND 分派：host / custom / direct。"""
     backend = os.environ.get("MEMORY_LLM_BACKEND", "direct")
     if backend == "host":
         return _chat_host(system, user_text, max_tokens)
+    if backend == "custom":
+        return _chat_custom(system, user_text, max_tokens)
     return _chat_direct(system, user_text, max_tokens)
 
 

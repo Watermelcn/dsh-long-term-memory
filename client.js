@@ -1,5 +1,5 @@
 /**
- * Client half of @local/dsh-long-term-memory.
+ * Client half of @watermelcn/dsh-long-term-memory.
  *
  * Registers a `plugins.bundle.config` panel in the plugin's detail page
  * (左侧栏 → 插件 → 跨会话长期记忆). The panel reads state and toggles
@@ -11,7 +11,7 @@
  * imports, so it works from the workspace-junction install.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-long-term-memory',
+  id: '@watermelcn/dsh-long-term-memory',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -222,7 +222,7 @@ window.__ModuleLoader__.load({
         // bundle 级配置面板：key 用包名，渲染在描述和 rows 之间
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config',
-          key: '@local/dsh-long-term-memory',
+          key: '@watermelcn/dsh-long-term-memory',
           locale: NS,
         }, () => h(ConfigPanel, { t })))
       },
