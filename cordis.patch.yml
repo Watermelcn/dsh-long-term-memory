@@ -17,3 +17,6 @@
         llmModel: hy4flash
         llmExtractMaxTokens: 2500
         llmJudgeMaxTokens: 64
+        # 阶段13：>=0.85 直接合并；[0.80,0.85) 调 LLM 判定；<0.80 新增
+        similarThreshold: 0.85
+        fuzzyLow: 0.80

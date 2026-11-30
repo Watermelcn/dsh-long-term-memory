@@ -55,7 +55,15 @@ class _NoopBackend:
 def build_store(need_embedding=True):
     provider = os.environ.get("MEMORY_PROVIDER", "onnx")
     backend = make_backend(provider) if need_embedding else _NoopBackend()
-    return MemoryStore(DEFAULT_DB, backend=backend)
+    # 去重阈值可由宿主经环境变量覆盖；默认 0.85 自动合并 / 0.80 进入 LLM 判定带。
+    similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.85"))
+    fuzzy_low = float(os.environ.get("MEMORY_FUZZY_LOW", "0.80"))
+    return MemoryStore(
+        DEFAULT_DB,
+        backend=backend,
+        similar_threshold=similar_threshold,
+        fuzzy_low=fuzzy_low,
+    )
 
 
 def _text(value, limit=2000):
@@ -181,6 +189,78 @@ def cmd_ingest(store, args):
     return {"ok": True, "extracted": len(facts), "added": added, "facts": results}
 
 
+def cmd_recheck(store, args):
+    """存量去重：两两比对 active 条目，相似度在 [fuzzy_low, similar_threshold]
+    区间的调 judge；判 same 的旧条标记 superseded_by 并写快照（可回滚）。
+    判 contradiction 不动（矛盾需要结合上下文人工确认）。
+    dry_run=true 只返回候选不写库。
+    """
+    import time
+
+    import numpy as np
+
+    dry_run = bool(args.get("dry_run", False))
+    limit = max(1, min(500, int(args.get("limit") or 200)))
+    rows = store.conn.execute(
+        "SELECT id, content, kind, embedding, updated_at FROM memories "
+        "WHERE superseded_by IS NULL ORDER BY updated_at DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    vecs = np.stack(
+        [np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]
+    )
+    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    unit = vecs / norms
+    sims = unit @ unit.T
+
+    store.judge = llm_judge
+    by_time = {r["id"]: r["updated_at"] for r in rows}
+    candidates = []
+    for i in range(len(rows)):
+        for j in range(i + 1, len(rows)):
+            sim = float(sims[i][j])
+            if sim >= store.similar_threshold:
+                tier = "auto"
+            elif sim >= store.fuzzy_low:
+                tier = "judge"
+            else:
+                continue
+            # 存量清理全部经 LLM 判定：历史条目是按旧阈值入库的，其中
+            # 0.85~0.95 当初正是 judge 判 different 才被保留，不能只看相似度合并。
+            verdict = llm_judge(rows[i]["content"], rows[j]["content"])
+            candidates.append(
+                {"a": rows[i]["id"], "b": rows[j]["id"], "sim": round(sim, 4),
+                 "tier": tier, "verdict": verdict}
+            )
+
+    changed = []
+    if not dry_run:
+        for c in candidates:
+            if c["verdict"] != "same":
+                continue
+            older, newer = sorted((c["a"], c["b"]), key=lambda mid: by_time[mid])
+            old_row = store.conn.execute(
+                "SELECT * FROM memories WHERE id=?", (older,)
+            ).fetchone()
+            if not old_row or old_row["superseded_by"] is not None:
+                continue
+            store._snapshot("recheck-dedup", [old_row])
+            store.conn.execute(
+                "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                (newer, int(time.time()), older),
+            )
+            changed.append({"old": older, "new": newer, "sim": c["sim"], "tier": c["tier"]})
+        store.conn.commit()
+    return {
+        "ok": True,
+        "scanned": len(rows),
+        "candidates": candidates,
+        "changed": changed,
+        "dry_run": dry_run,
+    }
+
+
 def cmd_status(store, _args):
     """插件详情页展示用的状态：条数、快照数、最近事实、上次回填时间。"""
     try:
@@ -219,6 +299,7 @@ COMMANDS = {
     "profile_get": cmd_profile_get,
     "profile_update": cmd_profile_update,
     "ingest": cmd_ingest,
+    "recheck": cmd_recheck,
     "status": cmd_status,
 }
 
@@ -239,7 +320,7 @@ def main():
         fn = COMMANDS.get(command)
         if not fn:
             raise ValueError("未知命令：" + command + "（可选 " + "/".join(COMMANDS) + "）")
-        no_embedding = command in ("profile_get", "status", "delete")
+        no_embedding = command in ("profile_get", "status", "delete", "recheck")
         store = build_store(need_embedding=not no_embedding)
         try:
             result = fn(store, args)

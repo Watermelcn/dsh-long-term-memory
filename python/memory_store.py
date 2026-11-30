@@ -129,8 +129,8 @@ class MemoryStore:
         db_path: Path,
         backend=None,
         judge: Judge = conservative_judge,
-        similar_threshold: float = 0.95,
-        fuzzy_low: float = 0.85,
+        similar_threshold: float = 0.85,
+        fuzzy_low: float = 0.80,
         snapshot_count: int = 20,
     ):
         self.db_path = Path(db_path)
