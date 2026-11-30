@@ -12,3 +12,8 @@
         maxSessionsPerRun: 3
         checkpointIntervalMinutes: 30
         checkpointDebounceSeconds: 20
+        # 阶段12：LLM 全部切宿主 hy4flash（host 桥接复用 workbuddy 订阅）
+        llmBackend: host
+        llmModel: hy4flash
+        llmExtractMaxTokens: 2500
+        llmJudgeMaxTokens: 64
