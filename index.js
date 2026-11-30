@@ -49,6 +49,9 @@ const DEFAULTS = {
   llmModel: "hy4flash",           // 宿主 provider=workbuddy 下的模型 id
   llmExtractMaxTokens: 2500,      // 抽取输出预算（含 thinking）
   llmJudgeMaxTokens: 64,          // 判定输出预算（thinking 会占用，需留余量）
+  // 阶段13 去重阈值：>=0.85 直接合并；[0.80,0.85) 才调 judge；<0.80 新增。
+  similarThreshold: 0.85,
+  fuzzyLow: 0.80,
 };
 
 const configOf = (cfg) => {
@@ -142,6 +145,8 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_DB_PATH = dbPath;
     env.MEMORY_PROVIDER = config.provider;
     env.MEMORY_MIN_SCORE = String(config.minScore);
+    env.MEMORY_SIMILAR_THRESHOLD = String(config.similarThreshold);
+    env.MEMORY_FUZZY_LOW = String(config.fuzzyLow);
     const modelDir = resolveModelDir(config);
     if (modelDir) env.MEMORY_MODEL_DIR = modelDir;
     // 阶段12：把宿主 LLM 桥接地址与模型参数传给 Python 子进程。
