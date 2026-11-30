@@ -1,6 +1,6 @@
 - insert:
     - id: dsh-long-term-memory
-      name: '@local/dsh-long-term-memory'
+      name: '@watermelcn/dsh-long-term-memory'
       config:
         provider: onnx
         minScore: 0.55
@@ -17,6 +17,10 @@
         llmModel: hy4flash
         llmExtractMaxTokens: 2500
         llmJudgeMaxTokens: 64
+        # 阶段16：用户自带 LLM（llmBackend: custom，OpenAI 兼容端点）
+        llmBaseUrl: ""
+        apiKeyEnv: ""
+        apiKeyCred: ""
         # 阶段13：>=0.85 直接合并；[0.80,0.85) 调 LLM 判定；<0.80 新增
         similarThreshold: 0.85
         fuzzyLow: 0.80

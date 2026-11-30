@@ -1,5 +1,5 @@
 /**
- * Host half of @local/dsh-long-term-memory.
+ * Host half of @watermelcn/dsh-long-term-memory.
  *
  * Registers six memory tools plus a dynamic profile section. All storage work
  * is delegated to a short-lived Python CLI (python/cli.py) which reuses the
@@ -7,6 +7,7 @@
  * rebuilt from profile_get() on every refresh; no static prompt text.
  */
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,6 +26,9 @@ const DEFAULT_DB = "~/.dsh/long-term-memory/memories.sqlite";
 const ROUTE = "/plugins/long-term-memory/status";
 /** Python 子进程回调宿主 LLM（workbuddy/hy4flash）的本地桥接路由。 */
 const LLM_ROUTE = "/plugins/long-term-memory/llm";
+/** 阶段16：每次加载生成随机 token，仅通过环境变量交给自己的 Python 子进程，
+ *  外部本机进程不知道 token，无法盗用宿主订阅额度或篡改配置。 */
+const BRIDGE_TOKEN = randomBytes(24).toString("hex");
 
 /** 由插件 Config 注入，缺省值在这里兜底（Config 形状见文末）。 */
 const DEFAULTS = {
@@ -49,6 +53,10 @@ const DEFAULTS = {
   llmModel: "hy4flash",           // 宿主 provider=workbuddy 下的模型 id
   llmExtractMaxTokens: 2500,      // 抽取输出预算（含 thinking）
   llmJudgeMaxTokens: 64,          // 判定输出预算（thinking 会占用，需留余量）
+  // 阶段16：用户自带 LLM（llmBackend: custom）——OpenAI 兼容 chat/completions 端点
+  llmBaseUrl: "",                 // 如 https://api.deepseek.com / https://api.openai.com/v1
+  apiKeyEnv: "",                  // API key 所在的环境变量名（key 本体不写进配置）
+  apiKeyCred: "",                 // 或凭据文件中的键名（~/.dsh/.credentials.yaml）
   // 阶段13 去重阈值：>=0.85 直接合并；[0.80,0.85) 才调 judge；<0.80 新增。
   similarThreshold: 0.85,
   fuzzyLow: 0.80,
@@ -89,10 +97,12 @@ function defineTool(options) {
 /** 找可用的 python：Config 指定 → 环境变量 → PATH 上的 python。 */
 async function resolvePython(config) {
   if (config.pythonPath) return config.pythonPath;
+  // 不硬编码任何本机路径：Config 指定 → 环境变量 → PATH 上的 python/python3。
+  // Windows 上 python 未入 PATH 时，请配置 pythonPath 或 MEMORY_PYTHON。
   const candidates = [
     process.env.MEMORY_PYTHON,
-    "C:\\Users\\GAXQ7H6\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
     "python",
+    "python3",
   ].filter(Boolean);
   for (const p of candidates) {
     try {
@@ -155,9 +165,14 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_LLM_MODEL = config.llmModel;
     env.MEMORY_LLM_EXTRACT_MAX_TOKENS = String(config.llmExtractMaxTokens);
     env.MEMORY_LLM_JUDGE_MAX_TOKENS = String(config.llmJudgeMaxTokens);
+    // 用户自带服务：base_url / 模型 / key 引用只经配置传入，key 本体不进配置与日志。
+    env.MEMORY_LLM_BASE_URL = String(config.llmBaseUrl ?? "");
+    env.MEMORY_LLM_API_KEY_ENV = String(config.apiKeyEnv ?? "");
+    env.MEMORY_LLM_API_KEY_CRED = String(config.apiKeyCred ?? "");
     if (config.llmBackend === "host") {
       const port = ctx.webServer?.listenedPort ?? ctx.webServer?.server?.address?.()?.port;
       if (port) env.MEMORY_LLM_BRIDGE_URL = `http://127.0.0.1:${port}${LLM_ROUTE}`;
+      env.MEMORY_LLM_BRIDGE_TOKEN = BRIDGE_TOKEN;
     }
     try {
       const { stdout } = await execFileAsync(python, [CLI, argFile], {
@@ -503,6 +518,15 @@ export function apply(ctx, config) {
     };
     const editor = ctx.get?.("configEditor");
     const entry = ctx.fiber?.entry;
+    // 仅允许同源的插件详情页面板调用（Origin 校验）；同进程子进程直连不受影响。
+    const sameOrigin = (req) => {
+      const origin = req.headers?.origin;
+      if (!origin) return true; // Node 子进程等无 Origin 的本地调用
+      try {
+        const u = new URL(origin);
+        return u.hostname === "127.0.0.1" || u.hostname === "localhost";
+      } catch { return false; }
+    };
 
     try {
       return ctx.webServer.register({
@@ -510,6 +534,7 @@ export function apply(ctx, config) {
         path: ROUTE,
         handler: async (req, res) => {
           try {
+            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method === "GET" || req.method === "HEAD") {
               const result = await callCli(ctx, cfg, "status", {});
               send(res, {
@@ -594,6 +619,13 @@ export function apply(ctx, config) {
             res.statusCode = 405;
             res.setHeader("allow", "POST");
             res.end();
+            return;
+          }
+          // 启动随机 token：只有本插件派生的 Python 子进程通过 env 拿到，
+          // 外部本机进程无法盗用宿主订阅额度。
+          const supplied = req.headers?.["x-memory-token"];
+          if (typeof supplied !== "string" || supplied !== BRIDGE_TOKEN) {
+            send(res, { ok: false, error: "UNAUTHORIZED" }, 401);
             return;
           }
           const llm = ctx.get?.("llm");
