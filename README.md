@@ -15,7 +15,7 @@ DSH host-only bundle：跨会话长期记忆（阶段 1–5 全部完成）。
 | `checkpoint.js` | 增量调度器：解压会话日志、按全局 seq 增量抽取、控制每轮成本 |
 | `python/cli.py` | 一行 JSON 进、一行 JSON 出的 CLI（add/search/update/delete/profile_*/ingest/status） |
 | `python/memory_store.py` | 核心存储引擎（本仓库自包含） |
-| `python/llm_client.py` | 在线 LLM 客户端（MiniMax-M3.1-Flash，仅抽取/模糊判定用） |
+| `python/llm_client.py` | LLM 客户端（默认经宿主桥接跑 hy4flash，抽取/模糊判定用；MiniMax 直连留作 fallback） |
 | `cordis.patch.yml` | bundle 注册片段 + 默认配置 |
 
 ## 依赖（环境准备）
@@ -24,9 +24,11 @@ DSH host-only bundle：跨会话长期记忆（阶段 1–5 全部完成）。
 - **Embedding 后端二选一**（见下节）：
   - `onnx`（默认，推荐）：pip 装 `onnxruntime numpy tokenizers`，模型放本地。
   - `ollama`（备选）：本机装 Ollama 并导入 bge-m3 GGUF，无需 pip 装 onnxruntime。
-- 自动回填额外需要：DSH 会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`）
-  与凭据文件 `~/.dsh/.credentials.yaml` 中的 `MINIMAX_PSO_API_KEY`（抽取/判定用）。
-  不开启自动回填时不需要 LLM key。
+- 自动回填额外需要：DSH 会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`）。
+  LLM 默认走**宿主桥接**（`llmBackend: host`）：插件用 `ctx.get("llm")` 复用 workbuddy
+  订阅跑 hy4flash，Python 子进程回调宿主本地路由，**无需任何额外 API key**。
+  仅当显式切 `llmBackend: direct`（MiniMax 直连 fallback）时才需要
+  `~/.dsh/.credentials.yaml` 中的 `MINIMAX_PSO_API_KEY`。不开启自动回填时不需要 LLM。
 
 ## 模型与 Embedding 后端（二选一）
 
@@ -96,11 +98,16 @@ Ollama 路线则完全不需要在仓库里放模型。
 | `maxSessionsPerRun` | `3` | 每轮最多处理几个会话（摊薄账单） |
 | `checkpointIntervalMinutes` | `30` | 定时兜底周期 |
 | `checkpointDebounceSeconds` | `20` | turn/end 后合并触发延迟 |
+| `llmBackend` | `host` | `host`（默认，经宿主桥接跑 hy4flash，无需 key）或 `direct`（MiniMax 直连 fallback） |
+| `llmModel` | `hy4flash` | 宿主 workbuddy provider 下的模型 id |
+| `llmExtractMaxTokens` | `2500` | 抽取输出预算（thinking 会占用，需留余量） |
+| `llmJudgeMaxTokens` | `64` | 判定输出预算（16 会被 thinking 吃光） |
 
 ## 隐私
 
 embedding 走本机（ONNX 模型或本地 Ollama 服务）、数据库落本机磁盘；不开启自动回填时 CLI 完全不联网。
-开启自动回填后，仅「抽取事实」与「模糊判定」两步会调用在线 LLM（MiniMax），
-发送的是会话近期文本片段；可在 `llm_client.py` 更换端点/模型。
+开启自动回填后，仅「抽取事实」与「模糊判定」两步调用 LLM：默认走**宿主桥接**，
+由 DSH 用自身订阅通道跑 hy4flash，插件与 Python 子进程都不持有 API key，
+发送的是会话近期文本片段；切 `llmBackend: direct` 才走 MiniMax 直连（需凭据）。
 
 设计文档：`../DSH-长期记忆-Mem0自研方案设计.md`；详细用法见 `docs/DETAIL.md`。

@@ -23,6 +23,8 @@ const POC = resolve(HERE, "..", "mem0-poc");
 const DEFAULT_DB = "~/.dsh/long-term-memory/memories.sqlite";
 /** 插件详情页配置面板读取/切换开关用的本地路由。 */
 const ROUTE = "/plugins/long-term-memory/status";
+/** Python 子进程回调宿主 LLM（workbuddy/hy4flash）的本地桥接路由。 */
+const LLM_ROUTE = "/plugins/long-term-memory/llm";
 
 /** 由插件 Config 注入，缺省值在这里兜底（Config 形状见文末）。 */
 const DEFAULTS = {
@@ -42,6 +44,11 @@ const DEFAULTS = {
   maxSessionsPerRun: 3,           // 每轮最多处理几个会话（摊薄 LLM 账单）
   checkpointIntervalMinutes: 30,  // 定时兜底周期（分钟）
   checkpointDebounceSeconds: 20,  // turn/end 后延迟合并触发（秒）
+  // 阶段12 LLM 后端：host 桥接复用 workbuddy 订阅（hy4flash），不另存 key
+  llmBackend: "host",             // host=经宿主 ctx.llm 桥接 / direct=Python 直连 MiniMax（旧路径）
+  llmModel: "hy4flash",           // 宿主 provider=workbuddy 下的模型 id
+  llmExtractMaxTokens: 2500,      // 抽取输出预算（含 thinking）
+  llmJudgeMaxTokens: 64,          // 判定输出预算（thinking 会占用，需留余量）
 };
 
 const configOf = (cfg) => {
@@ -137,6 +144,16 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_MIN_SCORE = String(config.minScore);
     const modelDir = resolveModelDir(config);
     if (modelDir) env.MEMORY_MODEL_DIR = modelDir;
+    // 阶段12：把宿主 LLM 桥接地址与模型参数传给 Python 子进程。
+    // 端口每次启动不同，必须从 ctx.webServer 现场取（优先 listenedPort，回退 server.address()）。
+    env.MEMORY_LLM_BACKEND = config.llmBackend;
+    env.MEMORY_LLM_MODEL = config.llmModel;
+    env.MEMORY_LLM_EXTRACT_MAX_TOKENS = String(config.llmExtractMaxTokens);
+    env.MEMORY_LLM_JUDGE_MAX_TOKENS = String(config.llmJudgeMaxTokens);
+    if (config.llmBackend === "host") {
+      const port = ctx.webServer?.listenedPort ?? ctx.webServer?.server?.address?.()?.port;
+      if (port) env.MEMORY_LLM_BRIDGE_URL = `http://127.0.0.1:${port}${LLM_ROUTE}`;
+    }
     try {
       const { stdout } = await execFileAsync(python, [CLI, argFile], {
         env,
@@ -551,4 +568,103 @@ export function apply(ctx, config) {
       return () => {};
     }
   }, "long-term-memory: config panel route effect");
+
+  // ---- 阶段12：宿主 LLM 桥接 ----
+  // Python 子进程（llm_client.py）无法直接拿到 workbuddy 的 OAuth token，
+  // 但宿主插件能用 ctx.get("llm") 复用订阅通道。这里把 LLM 调用暴露成
+  // 仅监听 127.0.0.1 的本地路由，供子进程回调，实现「LLM 全部切 hy4flash」。
+  ctx.effect(() => {
+    const send = (res, payload, code = 200) => {
+      res.statusCode = code;
+      res.setHeader("content-type", "application/json; charset=utf-8");
+      res.setHeader("cache-control", "no-store");
+      res.end(JSON.stringify(payload));
+    };
+    try {
+      return ctx.webServer.register({
+        kind: "exact",
+        path: LLM_ROUTE,
+        handler: async (req, res) => {
+          if (req.method !== "POST") {
+            res.statusCode = 405;
+            res.setHeader("allow", "POST");
+            res.end();
+            return;
+          }
+          const llm = ctx.get?.("llm");
+          if (llm === undefined || typeof llm.stream !== "function") {
+            send(res, { ok: false, error: "NO_LLM_SERVICE" });
+            return;
+          }
+          // 读有界 body
+          const chunks = [];
+          let size = 0;
+          for await (const c of req) {
+            size += c.length;
+            if (size > 1_000_000) break;
+            chunks.push(c);
+          }
+          let body = {};
+          try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
+          catch { send(res, { ok: false, error: "BAD_JSON" }, 400); return; }
+
+          const system = typeof body.system === "string" ? body.system : "只输出一个词。";
+          const text = typeof body.text === "string" ? body.text : "";
+          const maxTokens = Math.max(16, Math.min(8192, Number(body.maxTokens) || 64));
+          const model = typeof body.model === "string" && body.model ? body.model : current().llmModel;
+          const provider = typeof body.provider === "string" && body.provider ? body.provider : "workbuddy";
+          const started = Date.now();
+          try {
+            const ac = new AbortController();
+            const timeout = setTimeout(() => ac.abort(new Error("llm bridge timeout 90s")), 90000);
+            timeout.unref?.();
+            const textParts = [];
+            let reasoningChars = 0;
+            let finish = null;
+            let usage = null;
+            try {
+              for await (const chunk of llm.stream({
+                provider,
+                model,
+                system,
+                messages: [{ role: "user", content: [{ type: "text", text }] }],
+                maxTokens,
+                signal: ac.signal,
+              })) {
+                const t = chunk.type ?? chunk.kind;
+                if (t === "text-delta") {
+                  textParts.push(String(chunk.text ?? chunk.delta ?? ""));
+                } else if (t === "reasoning-delta") {
+                  reasoningChars += String(chunk.text ?? chunk.delta ?? "").length;
+                } else if (t === "finish") {
+                  finish = { reason: chunk.reason ?? null };
+                } else if (t === "usage") {
+                  usage = { input: chunk.input ?? null, output: chunk.output ?? null };
+                }
+              }
+            } finally {
+              clearTimeout(timeout);
+            }
+            const answer = textParts.join("").trim();
+            log(`LLM 桥接调用完成：model=${model} maxTokens=${maxTokens} textChars=${answer.length} reasoningChars=${reasoningChars} elapsed=${Date.now() - started}ms`);
+            send(res, {
+              ok: true,
+              answer,
+              model,
+              reasoningChars,
+              finish,
+              usage,
+              elapsedMs: Date.now() - started,
+            });
+          } catch (e) {
+            warn(`LLM 桥接调用失败：${String(e?.message ?? e)}`);
+            send(res, { ok: false, error: String(e?.message ?? e), code: e?.code ?? null });
+          }
+        },
+      }, "long-term-memory: host llm bridge route");
+    } catch (error) {
+      warn("LLM 桥接路由注册失败：" + String(error?.message ?? error));
+      return () => {};
+    }
+  }, "long-term-memory: host llm bridge effect");
 }

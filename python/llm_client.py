@@ -1,7 +1,11 @@
-"""MiniMax LLM 客户端：长期记忆抽取与模糊地带语义判定。
+"""LLM 客户端：长期记忆抽取与模糊地带语义判定。
 
-凭据 MINIMAX_PSO_API_KEY 每次调用现场从 ~/.dsh/.credentials.yaml 读取，
-绝不写进源码/命令/日志，也不回显。走 anthropic-messages 兼容端点。
+两种后端（由环境变量 MEMORY_LLM_BACKEND 选择，默认 direct）：
+- host：回调宿主插件的本地桥接路由（MEMORY_LLM_BRIDGE_URL），复用 workbuddy
+  订阅通道跑 hy4flash。凭据由宿主持有，Python 侧不接触任何 key。
+- direct：直连 MiniMax anthropic-messages 端点，凭据 MINIMAX_PSO_API_KEY
+  每次调用现场从 ~/.dsh/.credentials.yaml 读取，绝不写进源码/命令/日志。
+
 仅用标准库 urllib，不引入新依赖。
 """
 import json
@@ -54,7 +58,35 @@ def _api_key():
     return m.group(1).strip()
 
 
-def chat(system: str, user_text: str, max_tokens: int = 600) -> str:
+def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
+    """回调宿主插件的本地 LLM 桥接路由，复用 workbuddy 订阅通道。"""
+    url = os.environ.get("MEMORY_LLM_BRIDGE_URL")
+    if not url:
+        raise RuntimeError("host 后端缺少 MEMORY_LLM_BRIDGE_URL")
+    body = json.dumps(
+        {
+            "system": system,
+            "text": user_text,
+            "max_tokens": max_tokens,
+            "model": os.environ.get("MEMORY_LLM_MODEL", "hy4flash"),
+            "provider": "workbuddy",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=100) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data.get("ok"):
+        raise RuntimeError("LLM 桥接失败: " + str(data.get("error", "unknown")))
+    return str(data.get("answer", "")).strip()
+
+
+def _chat_direct(system: str, user_text: str, max_tokens: int) -> str:
+    """直连 MiniMax anthropic-messages 端点（旧路径，作为 fallback）。"""
     body = json.dumps(
         {
             "model": os.environ.get("MEMORY_LLM_MODEL", DEFAULT_MODEL),
@@ -79,6 +111,14 @@ def chat(system: str, user_text: str, max_tokens: int = 600) -> str:
     return "".join(parts).strip()
 
 
+def chat(system: str, user_text: str, max_tokens: int = 600) -> str:
+    """按 MEMORY_LLM_BACKEND 分派：host（默认，切 hy4flash）或 direct（MiniMax）。"""
+    backend = os.environ.get("MEMORY_LLM_BACKEND", "direct")
+    if backend == "host":
+        return _chat_host(system, user_text, max_tokens)
+    return _chat_direct(system, user_text, max_tokens)
+
+
 def _strip_fence(text: str) -> str:
     t = text.strip()
     if t.startswith("```"):
@@ -101,9 +141,10 @@ def extract_facts(messages: list) -> list:
     if not lines:
         return []
     try:
-        # MiniMax-M3.1-Flash 的 thinking 会占用输出预算，800 常被 thinking 吃光
-        # 导致实际 content 为空。留足预算，抽取后再截断无关长文本。
-        raw = chat(EXTRACT_SYSTEM, "\n".join(lines), max_tokens=2500)
+        # thinking 模型会占用输出预算，800 常被 thinking 吃光导致 content 为空。
+        # 留足预算（默认 2500，可由 MEMORY_LLM_EXTRACT_MAX_TOKENS 覆盖）。
+        budget = int(os.environ.get("MEMORY_LLM_EXTRACT_MAX_TOKENS", "2500"))
+        raw = chat(EXTRACT_SYSTEM, "\n".join(lines), max_tokens=budget)
         data = json.loads(_strip_fence(raw))
     except Exception:
         return []
@@ -123,10 +164,13 @@ def extract_facts(messages: list) -> list:
 def llm_judge(new: str, old: str) -> str:
     """给 MemoryStore.add 的 judge 回调：返回 same/different/contradiction。"""
     try:
+        # thinking 模型（hy4flash）的 16-token 预算会被 thinking 吃光导致 content 空，
+        # 判定需留余量（默认 64，可由 MEMORY_LLM_JUDGE_MAX_TOKENS 覆盖）。
+        budget = int(os.environ.get("MEMORY_LLM_JUDGE_MAX_TOKENS", "64"))
         raw = chat(
             JUDGE_SYSTEM,
             f"句子A：{new}\n句子B：{old}",
-            max_tokens=16,
+            max_tokens=budget,
         ).lower()
     except Exception:
         return "different"  # 判定失败一律保守当不同，绝不误合并
