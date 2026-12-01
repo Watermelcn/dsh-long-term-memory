@@ -81,7 +81,16 @@ def cmd_add(store, args):
         agent_id=args.get("agent_id"),
         metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else None,
     )
-    return {"action": r.action, "id": r.id, "similarity": round(r.similarity, 4), "detail": r.detail}
+    # 阶段18：回执行动/证据等级，便于调用方确认记忆是否被计为"再次提及"
+    ev = store.conn.execute(
+        "SELECT evidence, hits FROM memories WHERE id=?", (r.id,)
+    ).fetchone()
+    return {
+        "action": r.action, "id": r.id,
+        "similarity": round(r.similarity, 4), "detail": r.detail,
+        "evidence": (ev["evidence"] if ev else None),
+        "hits": (ev["hits"] if ev else None),
+    }
 
 
 def cmd_search(store, args):
@@ -105,6 +114,15 @@ def cmd_search(store, args):
             "hits": [],
             "note": "未找到相关记忆。如实告诉用户没有找到，不要编造。",
         }
+    # 阶段18：附上证据等级/hits，供 agent 判断哪些是 weak（3 次采纳内）
+    hit_ids = [h.id for h in hits]
+    ev_map = {}
+    if hit_ids:
+        ph = ",".join("?" for _ in hit_ids)
+        for row in store.conn.execute(
+            f"SELECT id, evidence, hits FROM memories WHERE id IN ({ph})", hit_ids
+        ):
+            ev_map[row["id"]] = row
     return {
         "found": True,
         "hits": [
@@ -114,6 +132,8 @@ def cmd_search(store, args):
                 "score": round(h.score, 4),
                 "kind": h.kind,
                 "updated_at": h.updated_at,
+                "evidence": ev_map[h.id]["evidence"] if h.id in ev_map else None,
+                "adopted": ev_map[h.id]["hits"] if h.id in ev_map else None,
             }
             for h in hits
         ],
@@ -125,6 +145,28 @@ def cmd_update(store, args):
     if not mid or not content:
         return {"ok": False, "error": "update 需要 id 与 content"}
     return {"ok": store.update(mid, content)}
+
+
+def cmd_memory_used(store, args):
+    """阶段18：agent 召回并采纳一条记忆后的回执，hits+1（满 3 转 strong）。
+
+    ids: 被采纳的记忆 id 数组（来自 memory_search 的 hits[].id）。
+    单纯 search 不调用本命令；只有 agent 判断"这条确实影响了我的回答/决策"才回执。
+    """
+    ids = args.get("ids") if isinstance(args.get("ids"), list) else []
+    ids = [_text(x, 128) for x in ids[:20] if x]
+    if not ids:
+        return {"ok": False, "error": "memory_used 需要 ids（被采纳的记忆 id 数组）"}
+    results = []
+    for mid in ids:
+        r = store.touch(mid)
+        results.append({"id": mid, "updated": r})
+    return {"ok": True, "results": results}
+
+
+def cmd_sweep(store, args):
+    """阶段18：淘汰过期 weak / 超上限 weak，写快照可回滚。"""
+    return {"ok": True, **store.sweep()}
 
 
 def cmd_delete(store, args):
@@ -300,6 +342,8 @@ COMMANDS = {
     "profile_update": cmd_profile_update,
     "ingest": cmd_ingest,
     "recheck": cmd_recheck,
+    "memory_used": cmd_memory_used,
+    "sweep": cmd_sweep,
     "status": cmd_status,
 }
 
@@ -320,7 +364,7 @@ def main():
         fn = COMMANDS.get(command)
         if not fn:
             raise ValueError("未知命令：" + command + "（可选 " + "/".join(COMMANDS) + "）")
-        no_embedding = command in ("profile_get", "status", "delete", "recheck")
+        no_embedding = command in ("profile_get", "status", "delete", "recheck", "memory_used", "sweep")
         store = build_store(need_embedding=not no_embedding)
         try:
             result = fn(store, args)

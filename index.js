@@ -138,6 +138,7 @@ async function callCli(ctx, config, command, args) {
       memory_add: "add", memory_search: "search", memory_update: "update",
       memory_delete: "delete", profile_get: "profile_get",
       profile_update: "profile_update", status: "status",
+      memory_used: "memory_used", sweep: "sweep", recheck: "recheck",
     };
     const cliCommand = CLI_COMMANDS[command] ?? command;
     writeFileSync(argFile, JSON.stringify({ command: cliCommand, ...args }), "utf8");
@@ -232,6 +233,8 @@ function renderProfile(profile, config) {
     "  或需要纲要外的具体细节 → 调 memory_search。",
     '- 用户说"记住 X" → memory_add；"忘掉 X" → memory_delete；',
     '  "之前那条改成 Y" / 偏好更新 → memory_update。',
+    '- memory_search 召回的记忆若确实影响了你的回答/决策 → 调 memory_used 回执',
+    '  （累计 3 次采纳后升级为永久记忆；仅检索到但未采纳不要回执）。',
     '- memory_search 若返回"未找到相关记忆"或结果不相关，如实告诉用户没有找到，',
     "  不要编造、不要把纲要里没有的内容当事实。",
     "- 用户当前说法与画像冲突时，以当前对话为准，不要被画像带偏；确认偏好真变了就主动 memory_update 修正。",
@@ -258,6 +261,7 @@ const toolDefs = [
       properties: {
         action: { type: "string" }, id: { type: "string" },
         similarity: { type: "number" }, detail: { type: "string" },
+        evidence: { type: "string" }, hits: { type: "number" },
         error: { type: "string" },
       },
     },
@@ -283,10 +287,35 @@ const toolDefs = [
               id: { type: "string" }, content: { type: "string" },
               score: { type: "number" }, kind: { type: "string" },
               updated_at: { type: "number" },
+              evidence: { type: "string" }, adopted: { type: "number" },
             },
           },
         },
         note: { type: "string" }, error: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "memory_used",
+    description: "回执：当你通过 memory_search 召回某条记忆，并且它确实影响了你的回答或决策时，调用本工具累计该记忆的采纳次数。累计 3 次（含被再次提及）后它会从 weak 升级为 strong 永久记忆。单纯检索到但未采纳时不要调用。",
+    parameters: {
+      ids: { type: "array", description: "被采纳的记忆 id 数组，来自 memory_search 的 hits[].id（最多 20 个）。" },
+    },
+    schema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        ok: { type: "boolean" },
+        results: {
+          type: "array",
+          items: {
+            type: "object", additionalProperties: false,
+            properties: {
+              id: { type: "string" },
+              updated: { type: "object", additionalProperties: true },
+            },
+          },
+        },
+        error: { type: "string" },
       },
     },
   },
@@ -505,6 +534,29 @@ export function apply(ctx, config) {
       if (bootTimer) clearTimeout(bootTimer);
     };
   }, "long-term-memory: auto ingest scheduler");
+
+  // ---- 阶段18：证据分级 TTL 清理 ----
+  // 每天一次淘汰 14 天无活跃的 weak（写快照可回滚）；与 autoIngest 无关，
+  // 即使关闭自动回填也维护库容量。启动后延迟 60s 跑首轮。
+  ctx.effect(() => {
+    const run = async () => {
+      try {
+        const result = await callCli(ctx, current(), "sweep", {});
+        if (result.removed_count) {
+          log(`证据分级清理：淘汰 ${result.removed_count} 条 weak，剩余 ${result.remaining}`);
+        }
+        for (const w of result.warnings ?? []) warn(w);
+      } catch (error) {
+        warn("证据分级清理失败：" + String(error?.message ?? error));
+      }
+    };
+    const day = 24 * 60 * 60 * 1000;
+    const boot = setTimeout(run, 60 * 1000);
+    boot.unref?.();
+    const timer = setInterval(run, day);
+    timer.unref?.();
+    return () => { clearTimeout(boot); clearInterval(timer); };
+  }, "long-term-memory: evidence sweep");
 
   // ---- 阶段4：插件详情页配置面板 ----
   // bundle 级 `plugins.bundle.config` slot 不携带 form（formFor 只给 row/item），

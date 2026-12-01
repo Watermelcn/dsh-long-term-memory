@@ -1,6 +1,6 @@
 # @watermelcn/dsh-long-term-memory
 
-DSH host+client bundle：跨会话长期记忆（阶段 1–5 全部完成）。
+DSH host+client bundle：跨会话长期记忆（阶段 1–5、18 全部完成）。
 
 License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 
@@ -8,15 +8,20 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 的 ONNX 向量做语义去重与检索；画像纲要每轮随系统提示注入，细节按需检索，不把
 整个记忆库塞进上下文。可选自动回填：从 DSH 会话日志增量抽取长期事实（默认关闭）。
 
+**证据分级**：每条记忆首次写入为弱证据（weak，hits=0，有效期 14 天）；被召回且
+确实影响回答时通过 `memory_used` 回执、或同一事实被再次提及，hits+1 并刷新有效期；
+累计 3 次采纳升级为强证据（strong，永久保留，不进 TTL）。弱证据 14 天无活跃或
+活跃记忆超 1000 条时淘汰并写快照，强证据超限只告警不删。画像优先展示强证据。
+
 ## 目录结构
 
 | 文件 | 作用 |
 |---|---|
-| `index.js` | Host 半：6 个记忆工具 + 动态画像 section + 自动回填调度 + 配置面板路由 |
+| `index.js` | Host 半：7 个记忆工具 + 动态画像 section + 自动回填调度 + 证据分级清理 + 配置面板路由 |
 | `client.js` | Client 半：插件详情页的开关与状态面板（`plugins.bundle.config` slot） |
 | `checkpoint.js` | 增量调度器：解压会话日志、按全局 seq 增量抽取、控制每轮成本 |
-| `python/cli.py` | 一行 JSON 进、一行 JSON 出的 CLI（add/search/update/delete/profile_*/ingest/status） |
-| `python/memory_store.py` | 核心存储引擎（本仓库自包含） |
+| `python/cli.py` | 一行 JSON 进、一行 JSON 出的 CLI（add/search/update/delete/profile_*/ingest/memory_used/sweep/status） |
+| `python/memory_store.py` | 核心存储引擎（本仓库自包含，含 weak/strong 分级与 TTL 淘汰） |
 | `python/llm_client.py` | LLM 客户端（默认经宿主桥接跑 hy4flash；`custom` 支持 openai / anthropic 两种 API 格式） |
 | `cordis.patch.yml` | bundle 注册片段 + 默认配置 |
 
