@@ -12,7 +12,7 @@
 
 ### 🔧 杂项
 
-* 引入 Conventional Commits 与 standard-version 版本管理 a08135e
+* 引入 Conventional Commits 与 standard-version 版本管理 f18b2c8
 
 ## 0.1.1 (2026-11-28)
 
