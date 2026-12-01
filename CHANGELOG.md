@@ -2,6 +2,18 @@
 
 本文件由 standard-version 自动生成，请勿手工编辑。
 
+## 0.2.0 (2026-12-01)
+
+
+### ↩️ 回滚
+
+* Revert "阶段10b: autoHint 字号/颜色对齐宿主 meta.description" 63e4f86
+
+
+### 🔧 杂项
+
+* 引入 Conventional Commits 与 standard-version 版本管理 a08135e
+
 ## 0.1.1 (2026-11-28)
 
 ### 🐛 修复
