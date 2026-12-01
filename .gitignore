@@ -2,6 +2,9 @@
 __pycache__/
 *.py[cod]
 
+# Node 依赖（standard-version 等开发工具）
+node_modules/
+
 # 回滚备份（不入库）
 *.bak-*
 

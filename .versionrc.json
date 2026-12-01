@@ -1,0 +1,16 @@
+{
+  "types": [
+    { "type": "feat", "section": "✨ 新功能", "hidden": false },
+    { "type": "fix", "section": "🐛 修复", "hidden": false },
+    { "type": "perf", "section": "⚡ 性能", "hidden": false },
+    { "type": "refactor", "section": "♻️ 重构", "hidden": false },
+    { "type": "docs", "section": "📝 文档", "hidden": false },
+    { "type": "chore", "section": "🔧 杂项", "hidden": false },
+    { "type": "revert", "section": "↩️ 回滚", "hidden": false }
+  ],
+  "commitUrlFormat": "",
+  "compareUrlFormat": "",
+  "header": "# 更新日志\n\n本文件由 standard-version 自动生成，请勿手工编辑。\n",
+  "commitGroupsSort": "title",
+  "commitsSort": ["scope", "subject"]
+}
