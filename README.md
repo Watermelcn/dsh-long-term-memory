@@ -41,7 +41,7 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 | `llmBackend` | 说明 | 需要的凭据 |
 |---|---|---|
 | `host`（默认） | **即 workbuddy 桥接通道**：复用 DSH 自身的模型订阅（provider=workbuddy，默认 hy4flash）。插件用 `ctx.get("llm")` 调用，Python 子进程回调宿主本地桥接路由（随机 token 鉴权），**无需任何额外 API key**。模型 id 由 `llmModel` 配置。 | 无（用 DSH 已有订阅） |
-| `custom` | 用户自带服务，支持两种 API 格式（由 `llmApiFormat` 选择）：**openai**（`chat/completions`，Bearer）适用 DeepSeek / OpenAI(ChatGPT) / Azure / vLLM / 本地 Ollama；**anthropic**（`/v1/messages`，x-api-key + anthropic-version）适用 Anthropic / MiniMax 等兼容端点或类 workbuddy 的网关注入点。 | 你自己的 key |
+| `custom` | 用户自带服务，支持两种 API 格式（由 `llmApiFormat` 选择）：**openai**（`chat/completions`，Bearer）适用 DeepSeek / OpenAI(ChatGPT) / Azure / vLLM / 本地 Ollama；**anthropic**（`/v1/messages`，x-api-key + anthropic-version）适用 Anthropic 等兼容端点或类 workbuddy 的网关注入点。**MiniMax 通道后续将关闭，不再作为推荐选项**，仅作为 custom anthropic 的兼容备选保留。 | 你自己的 key |
 
 `custom` 用法（key 本体**不写进配置、不进日志**，只写引用名）：
 
@@ -55,13 +55,17 @@ apiKeyEnv: DEEPSEEK_API_KEY                # 方式一：key 所在的环境变�
 # apiKeyCred: DEEPSEEK_PSO_API_KEY         # 方式二：~/.dsh/.credentials.yaml 里的键名（二选一）
 ```
 ```yaml
-# Anthropic messages 格式（MiniMax / Anthropic 示例）
+# Anthropic messages 格式（以 Anthropic 兼容端点为例）
 llmBackend: custom
 llmApiFormat: anthropic
-llmBaseUrl: https://api.minimax.cn/anthropic  # 拼出 .../v1/messages
-llmModel: MiniMax-M3.1-Flash
-apiKeyEnv: MINIMAX_API_KEY
+llmBaseUrl: https://api.anthropic.com       # 拼出 .../v1/messages
+llmModel: claude-...                        # 该服务上的模型 id
+apiKeyEnv: ANTHROPIC_API_KEY
 ```
+
+MiniMax 的 anthropic 兼容端点（`https://api.minimax.cn/anthropic`）**不再列为推荐选项**
+（该通道后续将关闭），但 `custom` + `anthropic` 的实现未对它设限，仍可作为兼容备选自行配置；
+一旦通道关闭只需改 `llmBaseUrl`/`llmModel` 即可切换，插件代码无需改动。
 
 Python 侧读取顺序：`MEMORY_LLM_API_KEY` 环境变量 → `apiKeyEnv` 指向的环境变量 →
 `apiKeyCred` 指向的凭据文件键；现场读取、不回显。若只需一次性测试，也可直接设
@@ -136,7 +140,7 @@ Ollama 路线则完全不需要在仓库里放模型。
 | `checkpointIntervalMinutes` | `30` | 定时兜底周期 |
 | `checkpointDebounceSeconds` | `20` | turn/end 后合并触发延迟 |
 | `llmBackend` | `host` | `host`（默认，workbuddy 桥接无需 key）/ `custom`（用户自带服务） |
-| `llmModel` | `hy4flash` | 宿主 workbuddy 通道模型 id；`custom` 下改为该服务的模型（如 `deepseek-chat`） |
+| `llmModel` | `hy4flash` | 宿主 workbuddy 通道模型 id（默认且推荐）；`custom` 下改为该服务的模型（如 `deepseek-chat`）。MiniMax 通道后续关闭，不再列入推荐选项 |
 | `llmBaseUrl` | 空 | 仅 `custom`：API 基址（`openai` 拼 `/chat/completions`，`anthropic` 拼 `/v1/messages`） |
 | `llmApiFormat` | `openai` | 仅 `custom`：`openai`（chat/completions，Bearer）或 `anthropic`（/v1/messages，x-api-key） |
 | `apiKeyEnv` | 空 | 仅 `custom`：API key 所在环境变量名（不写 key 本体） |
