@@ -23,13 +23,16 @@ CRED = Path.home() / ".dsh" / ".credentials.yaml"
 
 KINDS = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
 
-EXTRACT_SYSTEM = """你是长期记忆抽取器。从对话中提取值得跨会话长期记住的事实，分为：
-- preference: 用户的偏好、习惯、风格（如"喜欢简洁直接的回答"）
-- convention: 用户确立的约定、规则
-- pending: 用户明确表示待确认、待办的事项
-- project: 项目层面的结论、决策
-- lesson: 经验教训、踩过的坑
-- decision: 已做出的技术或业务决策
+EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白名单之一、且值得跨会话长期记住的事实：
+1. 长期偏好：用户"通常/一直/习惯"如何（如"习惯用中文思考""偏好简洁直接的回答"）。
+   注意区分——"这次/暂时/今天"的一次性选择不算长期偏好，不要记。
+2. 项目级持续约束：当前项目要长期遵守的规则/约定（如"原始材料必须落盘""发版前跑回归"）。
+3. 因果经验/踩坑：带因果的可复用教训（如"thinking 模型 max_tokens 太小会吃光输出"）。
+4. 反复模式：同一做法在对话中被多次确认或以多种措辞出现（说明它不是偶然）。
+
+输出 kind 映射：
+- 长期偏好→preference；项目级持续约束→convention；用户明说的待办/待确认→pending；
+- 项目结论/决策→project；经验教训/踩坑→lesson；已做出的技术或业务决策→decision。
 
 只输出 JSON 数组，每项 {"kind":"...","content":"..."}，kind 必须是上面之一。
 严格规则：

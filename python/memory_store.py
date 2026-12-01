@@ -26,6 +26,11 @@ MODEL_DIR = Path(os.environ.get("MEMORY_MODEL_DIR", str(ROOT / "models" / "bge-m
 MAX_LEN = 512
 DIM = 1024
 
+# 阶段18 证据分级：首次写入 weak/hits=0，累计 3 次"被采纳"才转 strong（永久）。
+EVIDENCE_TTL_SECONDS = 14 * 24 * 3600   # weak 记忆 14 天无活跃即淘汰（写快照可回滚）
+STRONG_HITS = 3                          # 召回并采纳（memory_used）或再次提及时 +1
+MAX_ACTIVE_MEMORIES = 1000               # 上限：先淘汰 weak，strong 超限只告警不删
+
 Judge = Callable[[str, str], str]  # 返回 "same" / "different" / "contradiction"
 
 
@@ -160,7 +165,12 @@ class MemoryStore:
               updated_at INTEGER NOT NULL,
               last_accessed INTEGER,
               superseded_by TEXT,
-              metadata TEXT
+              metadata TEXT,
+              evidence TEXT NOT NULL DEFAULT 'weak',
+              hits INTEGER NOT NULL DEFAULT 0,
+              expires_at INTEGER,
+              source_session TEXT,
+              last_used_at INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_scope
               ON memories(scope_user_id, scope_agent_id, scope_run_id);
@@ -177,6 +187,44 @@ class MemoryStore:
             """
         )
         self.conn.commit()
+        self._migrate_evidence()
+        # 索引依赖新增列，必须在迁移补列之后再建（老库 CREATE TABLE 时还没有这些列）。
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_evidence_expiry ON memories(evidence, expires_at)"
+        )
+        self.conn.commit()
+
+    def _migrate_evidence(self):
+        """老库补列 + 重算证据字段。幂等：已迁移过则空操作。
+
+        阶段18 约定：所有存量活跃记忆一律重算为 weak/hits=0/14 天有效期，
+        不因历史来源豁免（用户 m04502 明确"老数据按新规则重算"）。
+        """
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(memories)")}
+        added = []
+        for name, ddl in (
+            ("evidence", "ALTER TABLE memories ADD COLUMN evidence TEXT NOT NULL DEFAULT 'weak'"),
+            ("hits", "ALTER TABLE memories ADD COLUMN hits INTEGER NOT NULL DEFAULT 0"),
+            ("expires_at", "ALTER TABLE memories ADD COLUMN expires_at INTEGER"),
+            ("source_session", "ALTER TABLE memories ADD COLUMN source_session TEXT"),
+            ("last_used_at", "ALTER TABLE memories ADD COLUMN last_used_at INTEGER"),
+        ):
+            if name not in cols:
+                self.conn.execute(ddl)
+                added.append(name)
+        now = int(time.time())
+        # 只重算本次真正新增列的行（老库）；已有列的库不动，避免每次启动重置 hits。
+        if "evidence" in added or "hits" in added:
+            self.conn.execute(
+                "UPDATE memories SET evidence='weak', hits=0, "
+                "expires_at=created_at+?, last_used_at=NULL "
+                "WHERE superseded_by IS NULL",
+                (EVIDENCE_TTL_SECONDS,),
+            )
+        self.conn.commit()
+        if added:
+            log = sys.stderr  # 迁移日志走 stderr，不污染 CLI 的 stdout JSON
+            print(f"[memory_store] 证据分级迁移：新增列 {','.join(added)}；存量重算 weak/hits=0/14d", file=log)
 
     def close(self):
         self.conn.close()
@@ -245,22 +293,16 @@ class MemoryStore:
             vec, user_id, agent_id, run_id, top_k=3
         ):
             if sim > self.similar_threshold:
-                # 高相似：默认不新增，只更新时间戳（语义一致性由阈值保证，保守）
-                self.conn.execute(
-                    "UPDATE memories SET updated_at=?, last_accessed=? WHERE id=?",
-                    (now, now, old_id),
-                )
-                self.conn.commit()
-                return AddResult("duplicate", old_id, sim, "高相似，更新时间戳不新增")
+                # 高相似 = 再次提及：hits+1、刷新 TTL（阶段18）；strong 不再计数。
+                self.touch(old_id, now=now)
+                return AddResult("duplicate", old_id, sim, "高相似，计一次再提及")
 
             if sim >= self.fuzzy_low:
                 verdict = self.judge(content, old_content)
                 if verdict == "same":
-                    self.conn.execute(
-                        "UPDATE memories SET updated_at=? WHERE id=?", (now, old_id)
-                    )
-                    self.conn.commit()
-                    return AddResult("duplicate", old_id, sim, "LLM 判定同义改写")
+                    # LLM 判同义改写 = 再次提及，同样计一次证据
+                    self.touch(old_id, now=now)
+                    return AddResult("duplicate", old_id, sim, "LLM 判定同义改写，计一次再提及")
                 if verdict == "contradiction":
                     # 矛盾：保留较新，标记旧条被取代；变更前写快照
                     old_row = self.conn.execute(
@@ -296,11 +338,14 @@ class MemoryStore:
         # metadata 内嵌可读时间戳镜像，便于导出/审计时不查列也能看到时间
         meta.setdefault("timestamp", now)
         meta.setdefault("updated_at", now)
+        # 阶段18：session 来源单独存列（TTL/审计用），hits 首次=0，14 天有效期。
+        session = meta.get("session")
         self.conn.execute(
             """INSERT INTO memories(
                  id, content, embedding, kind, scope_user_id, scope_agent_id,
-                 scope_run_id, created_at, updated_at, metadata)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                 scope_run_id, created_at, updated_at, metadata,
+                 evidence, hits, expires_at, source_session)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 nid,
                 content,
@@ -312,8 +357,80 @@ class MemoryStore:
                 now,
                 now,
                 json.dumps(meta, ensure_ascii=False),
+                "weak", 0, now + EVIDENCE_TTL_SECONDS, session,
             ),
         )
+
+    def touch(self, mid: str, now: int = None):
+        """阶段18：一次"被采纳"的证据计数。hits+1、刷新 TTL；满 3 次转 strong（永久）。
+
+        只有两种调用来源：（a）memory_used 回执（agent 明确采纳）；
+        （b）add 命中相同内容（再次提及）。单纯 search 不调用本方法。
+        返回 None 表示该条已是 strong（幂等）或不存在。
+        """
+        if now is None:
+            now = int(time.time())
+        row = self.conn.execute(
+            "SELECT evidence, hits FROM memories WHERE id=?", (mid,)
+        ).fetchone()
+        if not row or row["evidence"] == "strong":
+            return None
+        hits = row["hits"] + 1
+        if hits >= STRONG_HITS:
+            self.conn.execute(
+                "UPDATE memories SET hits=?, evidence='strong', expires_at=NULL, "
+                "last_used_at=?, updated_at=? WHERE id=?",
+                (hits, now, now, mid),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE memories SET hits=?, expires_at=?, last_used_at=?, updated_at=? WHERE id=?",
+                (hits, now + EVIDENCE_TTL_SECONDS, now, now, mid),
+            )
+        self.conn.commit()
+        return {"id": mid, "hits": hits, "evidence": "strong" if hits >= STRONG_HITS else "weak",
+                "expires_at": None if hits >= STRONG_HITS else now + EVIDENCE_TTL_SECONDS}
+
+    def sweep(self, now: int = None) -> dict:
+        """阶段18：淘汰 14 天无活跃（未达 3 次采纳）的 weak；写快照可回滚。
+
+        先淘汰过期 weak，再在总数超上限时继续淘汰最旧的 weak；
+        strong 永不被 TTL 淘汰；若 strong 也已超上限，只告警不删（返回 warnings）。
+        """
+        if now is None:
+            now = int(time.time())
+        expired = self.conn.execute(
+    "SELECT id, content FROM memories WHERE evidence='weak' AND expires_at IS NOT NULL "
+    "AND expires_at<=? AND superseded_by IS NULL",
+            (now,),
+        ).fetchall()
+        removed = []
+        for r in expired:
+            full = self.conn.execute("SELECT * FROM memories WHERE id=?", (r["id"],)).fetchone()
+            self._snapshot("ttl-expired", [full])
+            self.conn.execute("DELETE FROM memories WHERE id=?", (r["id"],))
+            removed.append(r["id"])
+
+        total = self.conn.execute("SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL").fetchone()[0]
+        warnings = []
+        if total > MAX_ACTIVE_MEMORIES:
+            # 继续按 hits 少、expires_at 早的顺序淘汰 weak，直到降到上限
+            excess = total - MAX_ACTIVE_MEMORIES
+            extra = self.conn.execute(
+    "SELECT id FROM memories WHERE evidence='weak' AND superseded_by IS NULL "
+    "ORDER BY hits ASC, expires_at ASC LIMIT ?",
+                (excess,),
+            ).fetchall()
+            for r in extra:
+                full = self.conn.execute("SELECT * FROM memories WHERE id=?", (r["id"],)).fetchone()
+                self._snapshot("capacity-evict", [full])
+                self.conn.execute("DELETE FROM memories WHERE id=?", (r["id"],))
+                removed.append(r["id"])
+            total -= len(extra)
+            if total > MAX_ACTIVE_MEMORIES:
+                warnings.append(f"活跃记忆 {total} 条仍超上限 {MAX_ACTIVE_MEMORIES}，其中 strong 过多（只告警不删）")
+        self.conn.commit()
+        return {"removed": removed, "removed_count": len(removed), "remaining": total, "warnings": warnings}
 
     # ---- 检索 ------------------------------------------------------------
     def search(
@@ -368,10 +485,13 @@ class MemoryStore:
         project/lesson/decision 等具体事实不进画像，只在 memory_search 命中时返回。
         """
         rows = self.conn.execute(
-            """SELECT content, kind, created_at FROM memories
+            """SELECT content, kind, created_at, evidence, hits FROM memories
                WHERE superseded_by IS NULL AND kind IN ('preference','convention','pending')
                  AND (scope_user_id IS NULL OR scope_user_id=?)
-               ORDER BY updated_at DESC""",
+               ORDER BY
+                 CASE evidence WHEN 'strong' THEN 1 ELSE 0 END DESC,
+                 hits DESC,
+                 updated_at DESC""",
             (user_id,),
         ).fetchall()
         buckets = {"偏好": [], "约定": [], "待确认": []}
