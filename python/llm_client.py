@@ -41,6 +41,8 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白
 - 用户明确要求长期遵守的通用规则→convention；项目结论/决策→project；
 - 经验教训/踩坑→lesson；已做出的技术或业务决策→decision。
 拿不准属于哪一类的，宁可记 project（只按需召回，不进画像），也不要记为 preference/convention 污染画像。
+- 经验教训/踩坑即使写成"要…""必须…""应该…"的祈使句，也记 lesson、不升格 convention；
+  只有用户明确说"以后所有项目都这样"才进 convention（祈使语气不等于规则）。
 
 【硬性拦截清单——出现以下内容一律不记】
 - 具体命令行、配置参数、版本号、命令行参数；
@@ -69,7 +71,9 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白
 - 用户说"我偏好用 .NET ZipFile 而不是 Compress-Archive 做打包" → preference：
   「用户偏好用 .NET ZipFile 而非 Compress-Archive 做文件打包」。
 - 用户说"以后所有项目改行为都要同步更新解释为什么的长注释" → convention（用户明确要求的通用规则）。
-- 用户说"thinking 模型的 max_tokens 太小会被思考吃光、导致正文为空" → lesson（通用可复用踩坑）。"""
+- 用户说"thinking 模型的 max_tokens 太小会被思考吃光、导致正文为空" → lesson（通用可复用踩坑）。
+- 用户说"改写 Git 历史前要先 git bundle 封存完整历史" → lesson（写成"要…"也是踩坑经验，不升格 convention）。
+- 用户说"以后所有项目改 Git 历史前都要先 git bundle 封存" → convention（用户明确要求通用规则）。"""
 
 JUDGE_SYSTEM = """判断两句中文记忆的语义关系，只输出一个词：
 - same: 语义相同（同义改写）
