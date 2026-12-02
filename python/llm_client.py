@@ -53,17 +53,35 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白
 - 例外：若用户显式说"记住"或"以后所有项目都这样"，即使是上述内容也按其性质记录
   （偏好→preference，规则→convention）。
 
+【输出格式——必须是 JSON 数组，每项一个事实，不要输出 content 字段】
+[
+  {
+    "kind": "preference|convention|pending|project|lesson|decision",
+    "subject": "因果主体或事件核心（必填，如『模型抽取上限配置』）",
+    "action_or_state": "发生了什么／偏好什么（必填，如『设为 2500 tokens』）",
+    "reasoning_or_cause": "原文明确表达的原因（原文有则必填，如『MiniMax thinking 耗尽 800 tokens 导致结果为空』）；原文无原因填空字符串。禁止自行编造原因。",
+    "identifiers": ["必须原样保留的模型名、命令、路径、API 名、数字阈值"],
+    "discardable_noise": ["时间戳、倍率、信息来源、与旧说法的对比等可丢弃内容"]
+  }
+]
+
+【字段填写规则（由代码拼接入库文本，你只负责填字段）】
+- 因果绑定：若抽取的是策略／限制／配置／结论，且原文有原因，必须填 reasoning_or_cause；
+  原因缺失就回原文找，原文确实没有才填空。最终入库文本会写成「因{reason}，{subject}{action}」，
+  因此原因里必须写清因果链，不要只写结果。
+- subject 写短主语（如『模型抽取上限配置』），action_or_state 写谓语（如『设为 2500 tokens』），
+  两者拼起来要能独立成句；不要在 subject 里复述 action。
+- identifiers 只列关键点，不要整句复制；代码会检查它们是否出现在最终文本中，缺的会补回。
+- 一条只记一个主干事实；时间戳、倍率、来源、与旧说法对比（"取代此前…"）、推导过程一律丢进
+  discardable_noise，不要写进前三个字段。字数自然收在 40 字左右，但不得为凑字数砍掉
+  reasoning_or_cause 或 identifiers。
+- 无值得记的输出 []。不要输出 JSON 以外任何文字。
+
 【其他规则】
 1. 只记长期事实，不记一次性闲聊、工具调用、文件内容复述、临时任务细节。
-2. content 写成独立、自包含的一句话（脱离上下文也能懂），用中文；
-   标识符、命令、路径、API 名保持原样不翻译。
-3. 一条只记一个主干事实：只保留"谁/什么/偏好什么"的骨架，删掉时间戳（如"2026-12-02 更新"）、
-   版本倍率、信息来源、与旧说法的对比（"取代此前…"）、推导过程和例外补充。写完后自问：
-   去掉日期、来源、对比后这句话还成立吗？成立就删掉它们。字数自然收在 40 字左右，
-   不要为凑字数砍掉关键标识符。
-4. 同一事实只记一次；对话里反复强调也不重复列。
-5. 没有值得记的输出 []。不要输出 JSON 以外任何文字。
-6. 用户身份信息（职业、职位、角色，如"我是某行业销售经理"）不要记为 preference，
+2. 标识符、命令、路径、API 名保持原样不翻译。
+3. 同一事实只记一次；对话里反复强调也不重复列。
+4. 用户身份信息（职业、职位、角色，如"我是某行业销售经理"）不要记为 preference，
    应记为 project 或不记；这类信息只供 memory_search 按需召回，不进常驻画像。
 
 【示例】
@@ -78,15 +96,34 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白
 - 用户说"thinking 模型的 max_tokens 太小会被思考吃光、导致正文为空" → lesson（通用可复用踩坑）。
 - 用户说"改写 Git 历史前要先 git bundle 封存完整历史" → lesson（写成"要…"也是踩坑经验，不升格 convention）。
 - 用户说"以后所有项目改 Git 历史前都要先 git bundle 封存" → convention（用户明确要求通用规则）。
-浓缩示例（同一事实要写成短句，删旁支细节）：
-- 反例：「用户日常主力模型为 workbuddy HY4 Flash，备选 DeepSeek V4.1 Flash，MiniMax 已从全部模型候选中剔除（2026-12-02 用户明确变更，取代此前"倾向 MiniMax token plan / 避免切换到 DeepSeek"的旧说法）。」
-  → 正例：「用户主力模型 HY4 Flash，备选 DeepSeek V4.1 Flash，MiniMax 已从候选中剔除。」"""
+结构化输出示例：
+- 用户说"抽取上限 2500 tokens，因 MiniMax thinking 耗尽 800 tokens 导致结果为空"
+  → {"kind":"lesson","subject":"模型抽取上限配置","action_or_state":"设为 2500 tokens",
+     "reasoning_or_cause":"MiniMax thinking 耗尽 800 tokens 导致结果为空",
+     "identifiers":["MiniMax","2500 tokens","800 tokens"],"discardable_noise":[]}
+  最终入库：「因 MiniMax thinking 耗尽 800 tokens 导致结果为空，模型抽取上限配置设为 2500 tokens。」
+- 用户说"以后所有项目改行为都要同步更新解释为什么的长注释" → kind=convention，
+  subject="修改行为", action_or_state="同步更新解释原因的长注释", reasoning_or_cause=""。
+- 用户说"我偏好用 .NET ZipFile 而不是 Compress-Archive 做打包" → kind=preference，
+  subject="用户", action_or_state="偏好用 .NET ZipFile 而非 Compress-Archive 做文件打包",
+  identifiers=[".NET ZipFile","Compress-Archive"]。"""
 
 JUDGE_SYSTEM = """判断两句中文记忆的语义关系，只输出一个词：
 - same: 语义相同（同义改写）
-- different: 两个不同的事实
+- merge: 两句描述同一核心事实但各有关键细节，需要融合成一条才完整。
+  典型：A"主力 HY4 Flash，弃用 MiniMax"，B"主力 HY4 Flash，不改默认配置、手动切换"——
+  同指"主力模型切换"事件但关键点不同，应输出 merge。
+- different: 两个不同的事实（核心主体/事件不同）
 - contradiction: 语义冲突矛盾（包括肯定 vs 否定，如"我玩A股"与"我不玩A股"）
-不要输出任何其他文字。"""
+注意：详略差异、措辞发散、附加细节不算 different；只有核心事实不同才是 different。
+不要把"同一事件的两种表述"判成 different。不要输出任何其他文字。"""
+
+MERGE_SYSTEM = """把两条描述同一核心事实的中文记忆融合成一条最优表述。
+要求：
+- 保留两条里所有关键细节、因果和标识符，不要丢信息；
+- 去掉重复措辞、时间戳、与旧说法的对比；
+- 写成一句独立、自包含的中文（脱离上下文也能懂），字数自然收在 60 字左右；
+- 只输出融合后的记忆文本，不要解释、不要引号、不要 JSON。"""
 
 
 def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
@@ -256,14 +293,33 @@ def extract_facts(messages: list) -> list:
         if not isinstance(item, dict):
             continue
         kind = item.get("kind")
-        content = str(item.get("content") or "").strip()
-        if kind in KINDS and 4 <= len(content) <= 400:
+        if kind not in KINDS:
+            continue
+        # 阶段30：结构化提取——从 JSON 字段拼文本，代码负责因果绑定与标识符补全，
+        # 不再让 LLM 自己权衡"骨架 vs 细节"（自然语言描述管不住）。
+        subject = str(item.get("subject") or "").strip()
+        action = str(item.get("action_or_state") or "").strip()
+        reason = str(item.get("reasoning_or_cause") or "").strip()
+        identifiers = item.get("identifiers") or []
+        if not isinstance(identifiers, list):
+            identifiers = []
+        identifiers = [str(x).strip() for x in identifiers if str(x).strip()]
+        if not subject and not action:
+            continue
+        content = f"因{reason}，{subject}{action}。" if reason else f"{subject}{action}。"
+        # 标识符校验：LLM 可能因浓缩漏掉关键点，代码检查并补回（不盲扫正则，
+        # 只核对结构化 identifiers 字段里列出的内容）。
+        for ident in identifiers:
+            if ident not in content:
+                content += f"（关键标识：{ident}）"
+        content = content.strip()
+        if 4 <= len(content) <= 400:
             facts.append({"kind": kind, "content": content})
     return facts
 
 
 def llm_judge(new: str, old: str) -> str:
-    """给 MemoryStore.add 的 judge 回调：返回 same/different/contradiction。"""
+    """给 MemoryStore.add 的 judge 回调：返回 same/merge/different/contradiction。"""
     try:
         # thinking 模型（hy4flash）的 16-token 预算会被 thinking 吃光导致 content 空，
         # 判定需留余量（默认 64，可由 MEMORY_LLM_JUDGE_MAX_TOKENS 覆盖）。
@@ -277,6 +333,26 @@ def llm_judge(new: str, old: str) -> str:
         return "different"  # 判定失败一律保守当不同，绝不误合并
     if "contradiction" in raw:
         return "contradiction"
+    # 阶段30：merge 优先于 same 判定（"\bsame\b" 不会匹配 "merge"，可直接查）。
+    if re.search(r"\bmerge\b", raw):
+        return "merge"
     if re.search(r"\bsame\b", raw):
         return "same"
     return "different"
+
+
+def llm_merge(new: str, old: str) -> str:
+    """阶段30：把同一核心事实的详略两版融合成一条（judge 返回 merge 时调用）。
+
+    失败时返回空串，MemoryStore.add 会保守当 different 继续新增，绝不丢数据。
+    """
+    try:
+        budget = int(os.environ.get("MEMORY_LLM_MERGE_MAX_TOKENS", "600"))
+        merged = chat(
+            MERGE_SYSTEM,
+            f"记忆A：{new}\n记忆B：{old}",
+            max_tokens=budget,
+        ).strip()
+    except Exception:
+        return ""
+    return merged
