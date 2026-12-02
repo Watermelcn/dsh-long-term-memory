@@ -137,11 +137,15 @@ class MemoryStore:
         similar_threshold: float = 0.85,
         fuzzy_low: float = 0.80,
         snapshot_count: int = 20,
+        merger: Optional[Callable] = None,
     ):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.backend = backend or ONNXBackend()
         self.judge = judge
+        # 阶段30：judge 返回 "merge" 时调用，把同一事实的详略两版融合成一条。
+        # 默认 None（不融合），只有 cli.py 注入 llm_merge 才启用。
+        self.merger = merger
         self.similar_threshold = similar_threshold
         self.fuzzy_low = fuzzy_low
         self.snapshot_count = snapshot_count
@@ -303,6 +307,33 @@ class MemoryStore:
                     # LLM 判同义改写 = 再次提及，同样计一次证据
                     self.touch(old_id, now=now)
                     return AddResult("duplicate", old_id, sim, "LLM 判定同义改写，计一次再提及")
+                if verdict == "merge" and self.merger:
+                    # 阶段30：同一事实的详略两版 → 融合成一条（信息不丢），
+                    # 旧条 superseded_by 新条，新条内容为融合文本并重新算 embedding。
+                    merged = str(self.merger(content, old_content) or "").strip()
+                    if merged and merged not in (content, old_content):
+                        old_row = self.conn.execute(
+                            "SELECT * FROM memories WHERE id=?", (old_id,)
+                        ).fetchone()
+                        if old_row:
+                            self._snapshot("merge", [old_row])
+                        vec = self.backend.embed([merged])[0]
+                        self.conn.execute(
+                            "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                            (new_id, now, old_id),
+                        )
+                        self.conn.execute(
+                            "UPDATE memories SET superseded_by=? WHERE id=?",
+                            (new_id, new_id),
+                        )
+                        self._insert(
+                            new_id, merged, vec, kind, user_id, agent_id, run_id, now, metadata
+                        )
+                        self.conn.commit()
+                        return AddResult(
+                            "merged", new_id, sim, f"融合旧条 {old_id} 的详略两版为一"
+                        )
+                    # 融合失败保守当 different，继续检查其它候选
                 if verdict == "contradiction":
                     # 矛盾：保留较新，标记旧条被取代；变更前写快照
                     old_row = self.conn.execute(

@@ -53,14 +53,15 @@ const DEFAULTS = {
   llmModel: "hy4flash",           // 宿主 provider=workbuddy 下的模型 id（custom 下为该服务模型 id）
   llmExtractMaxTokens: 2500,      // 抽取输出预算（含 thinking）
   llmJudgeMaxTokens: 64,          // 判定输出预算（thinking 会占用，需留余量）
+  llmMergeMaxTokens: 600,         // 阶段30 merge 融合输出预算
   // 阶段17：用户自带 LLM（llmBackend: custom），支持两种 API 格式
   llmBaseUrl: "",                 // 如 https://api.deepseek.com / https://api.openai.com/v1
   llmApiFormat: "openai",         // custom 的 API 格式：openai=chat/completions / anthropic=/v1/messages
   apiKeyEnv: "",                  // API key 所在的环境变量名（key 本体不写进配置）
   apiKeyCred: "",                 // 或凭据文件中的键名（~/.dsh/.credentials.yaml）
-  // 阶段13 去重阈值：>=0.85 直接合并；[0.80,0.85) 才调 judge；<0.80 新增。
-  similarThreshold: 0.85,
-  fuzzyLow: 0.80,
+  // 阶段30 去重阈值：>=0.88 直接合并；[0.75,0.88) 才调 judge（含 merge）；<0.75 新增。
+  similarThreshold: 0.88,
+  fuzzyLow: 0.75,
 };
 
 const configOf = (cfg) => {
@@ -167,6 +168,7 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_LLM_MODEL = config.llmModel;
     env.MEMORY_LLM_EXTRACT_MAX_TOKENS = String(config.llmExtractMaxTokens);
     env.MEMORY_LLM_JUDGE_MAX_TOKENS = String(config.llmJudgeMaxTokens);
+    env.MEMORY_LLM_MERGE_MAX_TOKENS = String(config.llmMergeMaxTokens);
     // 用户自带服务：base_url / 格式 / 模型 / key 引用只经配置传入，key 本体不进配置与日志。
     env.MEMORY_LLM_BASE_URL = String(config.llmBaseUrl ?? "");
     env.MEMORY_LLM_API_FORMAT = String(config.llmApiFormat ?? "openai");

@@ -24,7 +24,7 @@ else:
     sys.path.insert(0, str(HERE.parent.parent / "mem0-poc"))
 
 from memory_store import MemoryStore, make_backend  # noqa: E402
-from llm_client import extract_facts, llm_judge  # noqa: E402
+from llm_client import extract_facts, llm_judge, llm_merge  # noqa: E402
 
 DEFAULT_DB = Path(os.environ.get("MEMORY_DB_PATH", str(Path.home() / ".dsh" / "long-term-memory" / "memories.sqlite")))
 # 增量 watermark 状态文件（与 DB 同目录）
@@ -55,14 +55,16 @@ class _NoopBackend:
 def build_store(need_embedding=True):
     provider = os.environ.get("MEMORY_PROVIDER", "onnx")
     backend = make_backend(provider) if need_embedding else _NoopBackend()
-    # 去重阈值可由宿主经环境变量覆盖；默认 0.85 自动合并 / 0.80 进入 LLM 判定带。
-    similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.85"))
-    fuzzy_low = float(os.environ.get("MEMORY_FUZZY_LOW", "0.80"))
+    # 去重阈值可由宿主经环境变量覆盖；阶段30 起默认 0.88 自动合并 /
+    # 0.75 进入 LLM 判定带（judge 新增 merge 判定，融合详略两版）。
+    similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.88"))
+    fuzzy_low = float(os.environ.get("MEMORY_FUZZY_LOW", "0.75"))
     return MemoryStore(
         DEFAULT_DB,
         backend=backend,
         similar_threshold=similar_threshold,
         fuzzy_low=fuzzy_low,
+        merger=llm_merge,  # 阶段30：judge 判 merge 时融合详略两版
     )
 
 
@@ -234,7 +236,8 @@ def cmd_ingest(store, args):
 
 def cmd_recheck(store, args):
     """存量去重：两两比对 active 条目，相似度在 [fuzzy_low, similar_threshold]
-    区间的调 judge；判 same 的旧条标记 superseded_by 并写快照（可回滚）。
+    区间的调 judge；判 same 的旧条标记 superseded_by 并写快照（可回滚）；
+    判 merge 的把两条融合成一条包含全部关键细节的新记忆（阶段30）；
     判 contradiction 不动（矛盾需要结合上下文人工确认）。
     dry_run=true 只返回候选不写库。
     """
@@ -279,21 +282,48 @@ def cmd_recheck(store, args):
 
     changed = []
     if not dry_run:
+        consumed = set()
         for c in candidates:
-            if c["verdict"] != "same":
+            if c["verdict"] not in ("same", "merge"):
                 continue
-            older, newer = sorted((c["a"], c["b"]), key=lambda mid: by_time[mid])
+            a, b = c["a"], c["b"]
+            if a in consumed or b in consumed:
+                continue  # 一条已参与融合/去重，避免链式重复合并
+            older, newer = sorted((a, b), key=lambda mid: by_time[mid])
             old_row = store.conn.execute(
                 "SELECT * FROM memories WHERE id=?", (older,)
             ).fetchone()
-            if not old_row or old_row["superseded_by"] is not None:
+            new_row = store.conn.execute(
+                "SELECT * FROM memories WHERE id=?", (newer,)
+            ).fetchone()
+            if not old_row or not new_row or old_row["superseded_by"] is not None or new_row["superseded_by"] is not None:
                 continue
+            if c["verdict"] == "merge" and store.merger:
+                merged = str(store.merger(new_row["content"], old_row["content"]) or "").strip()
+                if merged and merged not in (new_row["content"], old_row["content"]):
+                    store._snapshot("recheck-merge", [old_row, new_row])
+                    now = int(time.time())
+                    vec = store.backend.embed([merged])[0]
+                    # 旧的标记被新 id 取代；新的改内容+向量；两者都不再 active 之外留一条
+                    store.conn.execute(
+                        "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                        (newer, now, older),
+                    )
+                    store.conn.execute(
+                        "UPDATE memories SET content=?, embedding=?, updated_at=? WHERE id=?",
+                        (merged, vec.astype("float32").tobytes(), now, newer),
+                    )
+                    changed.append({"old": older, "new": newer, "action": "merged", "sim": c["sim"], "tier": c["tier"]})
+                    consumed.update((a, b))
+                    continue
+            # verdict=same（或 merge 失败）→ 旧条标记 superseded_by
             store._snapshot("recheck-dedup", [old_row])
             store.conn.execute(
                 "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
                 (newer, int(time.time()), older),
             )
-            changed.append({"old": older, "new": newer, "sim": c["sim"], "tier": c["tier"]})
+            changed.append({"old": older, "new": newer, "action": "dedup", "sim": c["sim"], "tier": c["tier"]})
+            consumed.update((a, b))
         store.conn.commit()
     return {
         "ok": True,
