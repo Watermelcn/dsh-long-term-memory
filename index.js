@@ -233,8 +233,8 @@ function renderProfile(profile, config) {
     "  或需要纲要外的具体细节 → 调 memory_search。",
     '- 用户说"记住 X" → memory_add；"忘掉 X" → memory_delete；',
     '  "之前那条改成 Y" / 偏好更新 → memory_update。',
-    '- memory_search 召回的记忆若确实影响了你的回答/决策 → 调 memory_used 回执',
-    '  （累计 3 次采纳后升级为永久记忆；仅检索到但未采纳不要回执）。',
+    '- 本轮回答若引用/转述了 memory_search 返回条目中的内容 → 调 memory_used 回执',
+    '  这些条目的 id（累计 3 次采纳后升级为永久记忆；仅检索到但未引用不要回执）。',
     '- memory_search 若返回"未找到相关记忆"或结果不相关，如实告诉用户没有找到，',
     "  不要编造、不要把纲要里没有的内容当事实。",
     "- 用户当前说法与画像冲突时，以当前对话为准，不要被画像带偏；确认偏好真变了就主动 memory_update 修正。",
@@ -297,9 +297,9 @@ const toolDefs = [
   },
   {
     name: "memory_used",
-    description: "回执：当你通过 memory_search 召回某条记忆，并且它确实影响了你的回答或决策时，调用本工具累计该记忆的采纳次数。累计 3 次（含被再次提及）后它会从 weak 升级为 strong 永久记忆。单纯检索到但未采纳时不要调用。",
+    description: "回执：本轮回答若引用/转述了 memory_search 返回条目中的内容，调用本工具回执这些条目的 id，累计采纳次数。判断标准是『本轮回答是否实际引用/转述了该条目的内容』，而不是它是否出现、是否相似、是否相关。累计 3 次采纳后它会从 weak 升级为 strong 永久记忆。仅检索到但未在回答中引用/转述时不要调用。",
     parameters: {
-      ids: { type: "array", description: "被采纳的记忆 id 数组，来自 memory_search 的 hits[].id（最多 20 个）。" },
+      ids: { type: "array", description: "本轮回答实际引用/转述了的记忆 id 数组，来自 memory_search 的 hits[].id（最多 20 个）。" },
     },
     schema: {
       type: "object", additionalProperties: false,
