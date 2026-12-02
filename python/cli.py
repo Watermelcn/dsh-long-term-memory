@@ -148,15 +148,16 @@ def cmd_update(store, args):
 
 
 def cmd_memory_used(store, args):
-    """阶段18：agent 召回并采纳一条记忆后的回执，hits+1（满 3 转 strong）。
+    """阶段18：agent 引用/转述一条记忆后的回执，hits+1（满 3 转 strong）。
 
-    ids: 被采纳的记忆 id 数组（来自 memory_search 的 hits[].id）。
-    单纯 search 不调用本命令；只有 agent 判断"这条确实影响了我的回答/决策"才回执。
+    ids: 本轮回答实际引用/转述了的记忆 id 数组（来自 memory_search 的 hits[].id）。
+    判断标准是"本轮回答是否引用/转述了该条目内容"，而不是它是否出现/相似/相关；
+    单纯 search 但不引用不调用本命令。
     """
     ids = args.get("ids") if isinstance(args.get("ids"), list) else []
     ids = [_text(x, 128) for x in ids[:20] if x]
     if not ids:
-        return {"ok": False, "error": "memory_used 需要 ids（被采纳的记忆 id 数组）"}
+        return {"ok": False, "error": "memory_used 需要 ids（本轮回答实际引用/转述了的记忆 id 数组）"}
     results = []
     for mid in ids:
         r = store.touch(mid)
