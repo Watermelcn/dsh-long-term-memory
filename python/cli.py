@@ -55,9 +55,9 @@ class _NoopBackend:
 def build_store(need_embedding=True):
     provider = os.environ.get("MEMORY_PROVIDER", "onnx")
     backend = make_backend(provider) if need_embedding else _NoopBackend()
-    # 去重阈值可由宿主经环境变量覆盖；阶段30 起默认 0.88 自动合并 /
+    # 去重阈值可由宿主经环境变量覆盖；阶段33 起默认 0.85 自动合并 /
     # 0.75 进入 LLM 判定带（judge 新增 merge 判定，融合详略两版）。
-    similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.88"))
+    similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.85"))
     fuzzy_low = float(os.environ.get("MEMORY_FUZZY_LOW", "0.75"))
     return MemoryStore(
         DEFAULT_DB,
