@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
         saved: '已保存，插件正在重载',
         saveFailed: '保存失败',
         retry: '重试',
-        memoryCount: '记忆条数',
+        memoryCount: '活跃记忆 / 总条数',
         snapshots: '快照数',
         lastIngest: '上次回填',
         never: '尚未回填',
@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
         saved: 'Saved, plugin is reloading',
         saveFailed: 'Save failed',
         retry: 'Retry',
-        memoryCount: 'Memories',
+        memoryCount: 'Active / Total memories',
         snapshots: 'Snapshots',
         lastIngest: 'Last backfill',
         never: 'Never',
@@ -187,7 +187,7 @@ window.__ModuleLoader__.load({
 
       // 统计
       h('div', { style: { display: 'flex', gap: '24px', flexWrap: 'wrap' } },
-        h(Stat, { label: t('memoryCount'), value: String(payload.count ?? 0) }),
+        h(Stat, { label: t('memoryCount'), value: `${payload.activeCount ?? 0} / ${payload.count ?? 0}` }),
         h(Stat, { label: t('snapshots'), value: String(payload.snapshots ?? 0) }),
         h(Stat, { label: t('lastIngest'), value: payload.lastIngestAt ? clock(payload.lastIngestAt) : t('never') }),
         h(Stat, { label: t('provider'), value: String(payload.provider || '--') })),

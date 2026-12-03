@@ -582,7 +582,14 @@ class MemoryStore:
         self.conn.commit()
 
     def count(self) -> int:
+        """总行数（含 superseded 的历史行）——用于插件页 total 展示。"""
         return self.conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+
+    def active_count(self) -> int:
+        """活跃记忆数（排除 superseded_by 非空的历史行）——用于插件页 active 展示。"""
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL"
+        ).fetchone()[0]
 
     def num_snapshots(self) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
