@@ -599,6 +599,7 @@ export function apply(ctx, config) {
                 dbPath: result.dbPath,
                 provider: result.provider,
                 count: result.count ?? 0,
+                activeCount: result.activeCount ?? result.count ?? 0,
                 snapshots: result.snapshots ?? 0,
                 recent: Array.isArray(result.recent) ? result.recent : [],
                 lastIngestAt: result.lastIngestAt ?? null,
