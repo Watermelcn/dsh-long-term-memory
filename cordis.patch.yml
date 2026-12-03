@@ -23,6 +23,6 @@
         llmApiFormat: openai
         apiKeyEnv: ""
         apiKeyCred: ""
-        # 阶段30：>=0.88 直接合并；[0.75,0.88) 调 LLM 判定（含 merge）；<0.75 新增
+        # 阶段30：sim>0.88 直接判重复（hits+1、不新增）；[0.75,0.88] 调 LLM 判定（含 merge）；<0.75 新增
         similarThreshold: 0.88
         fuzzyLow: 0.75

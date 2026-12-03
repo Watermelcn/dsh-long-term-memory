@@ -59,7 +59,7 @@ const DEFAULTS = {
   llmApiFormat: "openai",         // custom 的 API 格式：openai=chat/completions / anthropic=/v1/messages
   apiKeyEnv: "",                  // API key 所在的环境变量名（key 本体不写进配置）
   apiKeyCred: "",                 // 或凭据文件中的键名（~/.dsh/.credentials.yaml）
-  // 阶段30 去重阈值：>=0.88 直接合并；[0.75,0.88) 才调 judge（含 merge）；<0.75 新增。
+  // 阶段30 去重阈值：sim>0.88 直接判重复（hits+1、不新增）；[0.75,0.88] 才调 judge（含 merge）；<0.75 新增。
   similarThreshold: 0.88,
   fuzzyLow: 0.75,
 };
