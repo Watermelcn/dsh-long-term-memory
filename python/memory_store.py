@@ -134,7 +134,7 @@ class MemoryStore:
         db_path: Path,
         backend=None,
         judge: Judge = conservative_judge,
-        similar_threshold: float = 0.88,  # 与 cli.py / index.js 默认值保持一致；直接判重为 sim > 阈值
+        similar_threshold: float = 0.85,  # 与 cli.py / index.js 默认值保持一致；直接判重为 sim > 阈值
         fuzzy_low: float = 0.75,  # sim in [fuzzy_low, similar_threshold] 进入 LLM judge（含 merge）
         snapshot_count: int = 20,
         merger: Optional[Callable] = None,
