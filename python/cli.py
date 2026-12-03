@@ -1,7 +1,7 @@
 """长期记忆插件的 Python CLI 包装。
 
 每次调用一个进程：stdin 读一行 JSON 参数，stdout 输出一行 JSON 结果。
-真正的存储逻辑复用 mem0-poc/memory_store.py（单一真相源，不复制）。
+存储逻辑在插件本目录 memory_store.py（优先加载）；仅当本目录缺失时回退开发期 mem0-poc 副本。
 
 命令：add / search / update / delete / profile_get / profile_update / status
 环境变量：MEMORY_DB_PATH（默认 ~/.dsh/long-term-memory/memories.sqlite）
