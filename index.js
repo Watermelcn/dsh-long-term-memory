@@ -223,7 +223,7 @@ function renderProfile(profile, config) {
   const line = (items) => (items && items.length ? items.map((s) => `- ${s}`).join("\n") : "空");
   return [
     "## 长期记忆",
-    "你有一个跨会话记忆库。画像只收录已验证的长期条目（用户明确说「记住 X」，或经 memory_search 命中并被引用回执累计 3 次），每轮随系统提示注入：",
+    "你有一个跨会话记忆库，可以用 memory_search 命令按语义检索其中的全部记忆（含未进画像的候选条目）。画像只收录已验证的长期条目（用户明确说「记住 X」，或经 memory_search 命中并被引用回执累计 3 次），每轮随系统提示注入：",
     "",
     `[偏好]\n${line(profile["偏好"])}`,
     `[约定]\n${line(profile["约定"])}`,
