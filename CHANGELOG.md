@@ -24,4 +24,4 @@
 
 初始基线：阶段1-3 完成本地 bge-m3 ONNX + SQLite 跨会话记忆、6 个记忆工具、每轮画像纲要注入、自动回填骨架。
 
-> 历史阶段4-18（含大量功能与修复）发生在 Conventional Commits 规范引入之前，未逐条列入本文件；完整变更记录见 `C:\Workspace\Harness\dsh-changelog.md`。
+> 历史阶段4-18（含大量功能与修复）发生在 Conventional Commits 规范引入之前，未逐条列入本文件。

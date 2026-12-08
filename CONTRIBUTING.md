@@ -50,5 +50,5 @@ docs: README 加 Ollama 后端链接
 
 ## 其他约定
 
-- 改动前先做文件级备份并核对 SHA256，改完跑回归验证，在 `C:\Workspace\Harness\dsh-changelog.md` 记录「改了什么 / 为什么 / 怎么验证 / 怎么回滚」，保留可回滚的 Git 基线提交。
+- 改动前先做文件级备份并核对 SHA256，改完跑回归验证，并在本地变更记录（如 `dsh-changelog.md`）记下「改了什么 / 为什么 / 怎么验证 / 怎么回滚」，保留可回滚的 Git 基线提交。
 - DSH 插件详情页读取的是 `package.json` 的 `version` 字段；standard-version 更新后重载插件即生效。
