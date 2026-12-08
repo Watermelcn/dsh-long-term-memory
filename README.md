@@ -84,8 +84,7 @@ Python 侧读取顺序：`MEMORY_LLM_API_KEY` 环境变量 → `apiKeyEnv` 指�
    ```
    （模型 onnx 子目录下的 `model.onnx` / `model.onnx_data` 与根目录的 `tokenizer.json`。）
 2. 或把模型放在任意位置，通过配置 `modelPath` 指向该目录；也可用环境变量
-   `MEMORY_MODEL_DIR` 指定。插件按「配置 → 本仓库 python/models → 开发目录 mem0-poc/models」
-   的顺序自动探测。
+   `MEMORY_MODEL_DIR` 指定。插件按「配置 → 本仓库 python/models/bge-m3」的顺序探测。
 
 ### 方案 B：Ollama（备选）
 
