@@ -1,15 +1,15 @@
 /**
  * Host half of @watermelcn/dsh-long-term-memory.
  *
- * Registers six memory tools plus a dynamic profile section. All storage work
- * is delegated to a short-lived Python CLI (python/cli.py) which reuses the
- * single-source-of-truth memory_store.py from mem0-poc. The profile section is
- * rebuilt from profile_get() on every refresh; no static prompt text.
+ * Registers the memory tools. All storage work is delegated to a short-lived
+ * Python CLI (python/cli.py) which reuses the self-contained memory_store.py.
+ * Usage rules live in the user's AGENTS.md (installed via the detail panel) —
+ * no per-turn profile section is injected.
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { runCheckpoint } from "./checkpoint.js";
@@ -38,10 +38,7 @@ const DEFAULTS = {
   modelPath: "",                 // bge-m3 ONNX 模型目录；留空则自动探测（见 resolveModelDir）
   minScore: 0.55,
   topK: 5,
-  profileMaxChars: 1200,
   userId: "default",
-  sectionEnabled: true,
-  sectionOrder: 500,
   // 阶段3 写入自动化
   autoIngest: false,              // 默认关闭；显式开启后才自动抽取写入
   checkpointBatchSize: 40,        // 每个会话每轮最多抽取的消息数
@@ -62,6 +59,10 @@ const DEFAULTS = {
   // 阶段33 去重阈值：sim>0.85 直接判重复（hits+1、不新增）；[0.75,0.85] 才调 judge（含 merge）；<0.75 新增。
   similarThreshold: 0.85,
   fuzzyLow: 0.75,
+  // 阶段42：永久记忆上限（30/50/100 三档，默认30）
+  permanentLimit: 30,
+  // 阶段42：AGENTS.md 使用规则文件路径（默认 ~/.dsh/AGENTS.md）
+  rulesPath: "",
 };
 
 const configOf = (cfg) => {
@@ -134,12 +135,12 @@ async function callCli(ctx, config, command, args) {
   const dir = mkdtempSync(join(tmpdir(), "dsh-memory-"));
   const argFile = join(dir, "args.json");
   try {
-    // 工具名 → CLI 命令名（CLI 用短名 add/search/...，profile_* 与 status 同名）。
+    // 工具名 → CLI 命令名（CLI 用短名 add/search/...，status 同名）。
     const CLI_COMMANDS = {
       memory_add: "add", memory_search: "search", memory_update: "update",
-      memory_delete: "delete", profile_get: "profile_get",
-      profile_update: "profile_update", status: "status",
+      memory_delete: "delete", status: "status",
       memory_used: "memory_used", sweep: "sweep", recheck: "recheck",
+      rules_check: "rules_check", rules_install: "rules_install",
     };
     const cliCommand = CLI_COMMANDS[command] ?? command;
     writeFileSync(argFile, JSON.stringify({ command: cliCommand, ...args }), "utf8");
@@ -160,6 +161,7 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_MIN_SCORE = String(config.minScore);
     env.MEMORY_SIMILAR_THRESHOLD = String(config.similarThreshold);
     env.MEMORY_FUZZY_LOW = String(config.fuzzyLow);
+    env.MEMORY_PERMANENT_LIMIT = String(config.permanentLimit ?? 30);
     const modelDir = resolveModelDir(config);
     if (modelDir) env.MEMORY_MODEL_DIR = modelDir;
     // 阶段12：把宿主 LLM 桥接地址与模型参数传给 Python 子进程。
@@ -218,47 +220,17 @@ async function callCli(ctx, config, command, args) {
   }
 }
 
-/** 画像 section 文本：结构固定、内容来自 profile_get() 实时聚合。 */
-function renderProfile(profile, config) {
-  const line = (items) => (items && items.length ? items.map((s) => `- ${s}`).join("\n") : "空");
-  return [
-    "## 长期记忆",
-    "你有一个跨会话记忆库，可以用 memory_search 命令按语义检索其中的全部记忆（含未进画像的候选条目）。画像只收录已验证的长期条目（用户明确说「记住 X」，或经 memory_search 命中并被引用回执累计 3 次），每轮随系统提示注入：",
-    "",
-    `[偏好]\n${line(profile["偏好"])}`,
-    `[约定]\n${line(profile["约定"])}`,
-    `[待确认]\n${line(profile["待确认"])}`,
-    "",
-    "使用规则：",
-    '- 画像条目当作已知事实，不要重复询问用户。',
-    '- 用户提到"之前/之前说过/历史上/我的偏好"，或需要画像外的具体细节 → 用 memory_search 检索；',
-    "  画像只是验证过的纲要，不要假设它就是全部，未验证的相关记忆只在检索时出现。",
-    '- 用户说"记住 X" → memory_add（传 explicit:true，直接 strong 进画像）；',
-    '  "忘掉 X" → memory_delete；',
-    '  "之前那条改成 Y" / 偏好更新 → memory_update。',
-    '- 本轮回答若引用/转述了 memory_search 返回条目中的内容 → 调 memory_used 回执',
-    '  这些条目的 id（累计 3 次采纳后升级为 strong 永久记忆并进画像；仅检索到但未引用不要回执）。',
-    '- 对用户明确告知的偏好/约定，若画像里没有，主动 memory_add（explicit:true）记下；',
-    "  自动抽取但未验证的条目留在记忆库里，等你检索引用后才进画像。",
-    '- memory_search 若返回"未找到相关记忆"或结果不相关，如实告诉用户没有找到，',
-    "  不要编造、不要把纲要里没有的内容当事实。",
-    "- 用户当前说法与画像冲突时，以当前对话为准，不要被画像带偏；确认偏好真变了就主动 memory_update 修正。",
-    "",
-    `（当前用户 ${config.userId}；记忆库位置 ${config.dbPath}）`,
-  ].join("\n");
-}
-
 const toolDefs = [
   {
     name: "memory_add",
-    description: "写入一条跨会话记忆。用户明确说「记住 X」或出现值得长期保留的偏好/事实时调用。写入时自动去重，发现矛盾会保留较新一条。用户明确说「记住 X」时传 explicit:true，直接转为 strong 永久记忆并进画像；自动抽取的偏好/约定默认 weak，需经 memory_search → 回答中引用 → memory_used 回执累计 3 次才进画像。",
+    description: "写入一条跨会话记忆。用户明确说「记住 X」或出现值得长期保留的偏好/事实时调用。写入时自动去重，发现矛盾会保留较新一条。用户明确说「记住 X」时传 explicit:true，直接转为 strong 永久记忆；自动抽取的偏好/约定默认 weak，需经 memory_search → 回答中引用 → memory_used 回执累计 3 次才升为 strong。",
     parameters: {
       content: { type: "string", description: "要记住的事实，一句话一条。" },
       kind: {
         type: "string",
         description: "类别：preference(偏好)/convention(约定)/pending(待确认)/project/lesson/decision；默认 profile_fact。",
       },
-      explicit: { type: "boolean", description: "用户明确说了「记住 X」时传 true：直接 strong 进画像，不走 hits 累计。仅在用户亲口要求记忆/调整画像时为 true。" },
+      explicit: { type: "boolean", description: "用户明确说了「记住 X」时传 true：直接 strong，不走 hits 累计。仅在用户亲口要求记忆时为 true。" },
       user_id: { type: "string", description: "可选，默认使用插件配置的 userId。" },
       agent_id: { type: "string", description: "可选，多 agent 协作时指定。" },
     },
@@ -274,7 +246,7 @@ const toolDefs = [
   },
   {
     name: "memory_search",
-    description: "按语义检索跨会话记忆。用户提到「之前/历史上/我的偏好」或需要画像外的具体细节时调用；返回「未找到相关记忆」时如实转述，不要编造。",
+    description: "按语义检索跨会话记忆。用户提到「之前/历史上/我的偏好」或需要过往对话的具体细节时调用；返回「未找到相关记忆」时如实转述，不要编造。",
     parameters: {
       query: { type: "string", description: "检索问题或关键词。" },
       top_k: { type: "number", description: "可选，返回条数 1-20，默认配置值。" },
@@ -343,38 +315,6 @@ const toolDefs = [
     },
     schema: { type: "object", additionalProperties: false, properties: { ok: { type: "boolean" }, error: { type: "string" } } },
   },
-  {
-    name: "profile_get",
-    description: "读取当前用户的画像纲要（偏好/约定/待确认）。画像已每轮随系统提示注入，通常不必调用；仅在被问及「我的画像有哪些内容」时调用。",
-    parameters: { max_chars: { type: "number", description: "可选，最大字符数 200-2400。" } },
-    schema: {
-      type: "object", additionalProperties: false,
-      properties: {
-        "偏好": { type: "array", items: { type: "string" } },
-        "约定": { type: "array", items: { type: "string" } },
-        "待确认": { type: "array", items: { type: "string" } },
-        error: { type: "string" },
-      },
-    },
-  },
-  {
-    name: "profile_update",
-    description: "更新或新增画像条目。用户明确要求调整偏好/约定/待确认时调用：带 id 则修改该条，否则按 kind 新增一条。",
-    parameters: {
-      id: { type: "string", description: "可选，已有条目 id；不传则新增。" },
-      content: { type: "string", description: "画像内容。" },
-      kind: { type: "string", description: "新增时有效：preference/convention/pending，默认 preference。" },
-      user_id: { type: "string", description: "可选，默认使用插件配置的 userId。" },
-      agent_id: { type: "string", description: "可选。" },
-    },
-    schema: {
-      type: "object", additionalProperties: false,
-      properties: {
-        ok: { type: "boolean" }, action: { type: "string" },
-        id: { type: "string" }, error: { type: "string" },
-      },
-    },
-  },
 ];
 
 export function apply(ctx, config) {
@@ -400,9 +340,6 @@ export function apply(ctx, config) {
             if (payload.top_k === undefined) payload.top_k = cfg.topK;
             if (payload.min_score === undefined) payload.min_score = cfg.minScore;
           }
-          if (def.name === "profile_get" && payload.max_chars === undefined) {
-            payload.max_chars = cfg.profileMaxChars;
-          }
           try {
             return await callCli(ctx, cfg, def.name, payload);
           } catch (error) {
@@ -414,45 +351,6 @@ export function apply(ctx, config) {
       return sctx.tools.register(tool);
     });
     sctx.effect(() => () => disposers.forEach((d) => { try { d(); } catch { /* ignore */ } }), "long-term-memory: dispose tools");
-  });
-
-  ctx.inject(["systemPrompt"], (sctx) => {
-    let disposeSection = null;
-    let timer = null;
-    const refresh = async () => {
-      const cfg = current();
-      if (!cfg.sectionEnabled) {
-        if (disposeSection) { disposeSection(); disposeSection = null; }
-        return;
-      }
-      let text;
-      try {
-        const profile = await callCli(ctx, cfg, "profile_get", {
-          max_chars: cfg.profileMaxChars,
-          user_id: cfg.userId,
-        });
-        text = renderProfile(profile, cfg);
-      } catch (error) {
-        warn("画像 section 刷新失败：" + String(error?.message ?? error));
-        return; // 出错时保留上一次的 section，不注入空文本
-      }
-      if (disposeSection) { disposeSection(); disposeSection = null; }
-      disposeSection = sctx.systemPrompt.section({
-        name: "long-term-memory:profile",
-        order: cfg.sectionOrder,
-        text,
-      });
-      log("画像 section 已刷新");
-    };
-    sctx.effect(() => {
-      refresh();
-      // 启动后延迟再刷一次：首轮 CLI 可能冷启动，且用户写记忆后画像会变。
-      timer = setInterval(() => refresh(), 5 * 60 * 1000);
-      return () => {
-        if (timer) { clearInterval(timer); timer = null; }
-        if (disposeSection) { disposeSection(); disposeSection = null; }
-      };
-    }, "long-term-memory: dynamic profile section");
   });
 
   // ---- 阶段3：写入自动化 ----
@@ -597,9 +495,14 @@ export function apply(ctx, config) {
             if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method === "GET" || req.method === "HEAD") {
               const result = await callCli(ctx, cfg, "status", {});
+              const rulesPath = cfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
+              const rules = await callCli(ctx, cfg, "rules_check", { path: rulesPath });
               send(res, {
                 ok: true,
                 autoIngest: Boolean(cfg.autoIngest),
+                rulesInstalled: Boolean(rules.installed),
+                rulesCurrent: Boolean(rules.current),
+                rulesPath,
                 dbPath: result.dbPath,
                 provider: result.provider,
                 count: result.count ?? 0,
@@ -609,6 +512,9 @@ export function apply(ctx, config) {
                 recent: Array.isArray(result.recent) ? result.recent : [],
                 lastIngestAt: result.lastIngestAt ?? null,
                 lastTick: runtime.lastTick ?? null,
+                permanentCount: result.permanentCount ?? 0,
+                permanentLimit: result.permanentLimit ?? cfg.permanentLimit ?? 30,
+                warning: result.warning ?? null,
               });
               return;
             }
@@ -624,6 +530,13 @@ export function apply(ctx, config) {
               let body = {};
               try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
               catch { send(res, { ok: false, error: "BAD_JSON" }, 400); return; }
+              // 阶段42：一键安装 AGENTS.md 使用规则（幂等、带哨兵、自动备份）。
+              if (body.action === "install_rules") {
+                const rulesPath = cfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
+                const result = await callCli(ctx, cfg, "rules_install", { path: rulesPath });
+                send(res, { ok: true, ...result });
+                return;
+              }
               const value = body.autoIngest;
               if (typeof value !== "boolean") {
                 send(res, { ok: false, error: "autoIngest 必须是 boolean" }, 400);

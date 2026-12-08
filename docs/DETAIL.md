@@ -2,13 +2,17 @@
 
 ## 它做什么
 
-把"用户偏好 / 约定 / 待确认"这类跨会话事实沉淀到本地 SQLite，用本地 bge-m3
-的 ONNX 向量做语义去重与检索。画像纲要每轮随系统提示注入，细节按需检索，
-不把整个记忆库塞进上下文。
+把"用户偏好 / 约定 / 项目事实"这类跨会话事实沉淀到本地 SQLite，用本地 bge-m3
+的 ONNX 向量做语义去重与检索。agent 按需检索、用完回执，不注入每轮画像、不把
+整个记忆库塞进上下文。使用规则由详情页「安装 / 更新规则」写入 `~/.dsh/AGENTS.md`，
+agent 才会主动检索（否则功能等于无效）。
 
-**证据分级**：首次写入为 weak（hits=0，14 天有效期）；本轮回答引用/转述了某条被召回的记忆时用
-`memory_used` 回执、或同一事实被再次提及，hits+1 并刷新有效期；累计 3 次升级
-strong（永久保留）。weak 过期或超 1000 上限时淘汰并写快照，strong 超限只告警。
+**证据分级（双向 hits）**：首次写入 weak（hits=0，15 天 TTL）；被召回且回答实际
+引用/转述时用 `memory_used` 回执，hits+1（0→1→2→3）并刷新 TTL；TTL 到期未被召回
+hits-1（3→2→1→0），降到 0 直接快照删除。hits=3 升 strong（永久，无 TTL）；过时
+strong 可手动设 60 天 TTL 淘汰。永久记忆上限默认 30（30/50/100 可配），剩 5 条时
+详情页提醒手动清理，新写入超限则降级为 60 天 TTL strong 并告警，不自动删除旧记忆。
+存量 TTL 不改。
 
 ## 工具
 
@@ -19,8 +23,7 @@ strong（永久保留）。weak 过期或超 1000 上限时淘汰并写快照，
 | `memory_used` | 回执：本轮回答引用/转述了召回条目内容时传 ids 累计采纳次数（满 3 升级 strong；仅检索到但未引用不要回执） |
 | `memory_update` | 按 id 改内容（"之前那条改成 Y"） |
 | `memory_delete` | 按 id 删除（留快照） |
-| `profile_get` | 读取画像纲要（通常已随系统提示注入，无需主动调用） |
-| `profile_update` | 新增/修改画像条目 |
+| `rules_install` / `rules_check`（内部） | 安装/检查 AGENTS.md 使用规则（详情页按钮触发） |
 | `ingest`（内部） | 从会话日志抽取事实入库（自动回填用，不直接暴露给模型） |
 | `sweep`（内部） | 证据分级清理：淘汰过期 weak 与超上限 weak，写快照；宿主每 24h 自动跑 |
 
@@ -55,10 +58,9 @@ strong（永久保留）。weak 过期或超 1000 上限时淘汰并写快照，
 | `provider` | `onnx` | `onnx` 或 `ollama`（Ollama 已卸载，仅留接口兼容） |
 | `minScore` | `0.55` | 检索最低相似度，实测 0.55 能挡住无关查询 |
 | `topK` | `5` | 检索返回条数 |
-| `profileMaxChars` | `1200` | 画像纲要最大字符数 |
 | `userId` | `default` | 跨会话隔离主键 |
-| `sectionEnabled` | `true` | 是否注入画像 section |
-| `sectionOrder` | `500` | section 排序权重 |
+| `permanentLimit` | `30` | 永久记忆上限（30/50/100 三档） |
+| `rulesPath` | 空（= `~/.dsh/AGENTS.md`） | AGENTS.md 使用规则安装路径 |
 | `autoIngest` | `false` | 自动回填开关（详情页可切） |
 | `modelPath` | 自动探测 | bge-m3 ONNX 模型目录 |
 | `checkpointBatchSize` / `maxSessionsPerRun` | `40` / `3` | 每轮抽取成本上限 |

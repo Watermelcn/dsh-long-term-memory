@@ -15,6 +15,7 @@
     "client.js",
     "checkpoint.js",
     "cordis.patch.yml",
+    "AGENTS-SNIPPET.md",
     "locale/*.json",
     "docs",
     "python/*.py",

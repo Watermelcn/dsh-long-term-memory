@@ -26,12 +26,20 @@ MODEL_DIR = Path(os.environ.get("MEMORY_MODEL_DIR", str(ROOT / "models" / "bge-m
 MAX_LEN = 512
 DIM = 1024
 
-# 阶段18 证据分级：首次写入 weak/hits=0，累计 3 次"被采纳"才转 strong（永久）。
-EVIDENCE_TTL_SECONDS = 14 * 24 * 3600   # weak 记忆 14 天无活跃即淘汰（写快照可回滚）
-STRONG_HITS = 3                          # 召回并采纳（memory_used）或再次提及时 +1
-MAX_ACTIVE_MEMORIES = 1000               # 上限：先淘汰 weak，strong 超限只告警不删
+# 阶段42 双向 hits 衰减模型（用户 m03156/m03162 拍板）：
+# - 召回（memory_used 回执 / 再次提及）hits+1：0→1→2→3；
+# - TTL 到期未召回 hits-1：3→2→1→0；**hits 从 1 降到 0 直接快照删除**，无等待期。
+# - weak（hits 0/1/2）TTL 15 天；strong 带 TTL（outdated/超限降级）TTL 60 天；
+#   永久 strong（hits=3 且 expires_at IS NULL）无 TTL，不衰减，计永久上限。
+EVIDENCE_TTL_SECONDS = 15 * 24 * 3600    # weak 记忆 15 天未召回 → hits-1
+STALE_TTL_SECONDS = 60 * 24 * 3600       # 过时/降级 strong 60 天未召回 → hits-1
+STRONG_HITS = 3                          # 召回并采纳（memory_used）或再次提及 +1 到此即永久
+MAX_ACTIVE_MEMORIES = 1000               # 软上限：只告警，不自动删除（避免误删）
+PERMANENT_LIMIT_DEFAULT = 30             # 永久记忆上限（可配 30/50/100）
+PERMANENT_WARN_OFFSET = 5                # 距上限 N 条起提醒手动清理
+PERMANENT_LIMITS = (30, 50, 100)         # 允许的档位
 
-Judge = Callable[[str, str], str]  # 返回 "same" / "different" / "contradiction"
+Judge = Callable[[str, str], str]  # 返回 same/merge/different/contradiction/outdated
 
 
 def l2_normalize(emb: np.ndarray) -> np.ndarray:
@@ -138,6 +146,7 @@ class MemoryStore:
         fuzzy_low: float = 0.75,  # sim in [fuzzy_low, similar_threshold] 进入 LLM judge（含 merge）
         snapshot_count: int = 20,
         merger: Optional[Callable] = None,
+        permanent_limit: int = PERMANENT_LIMIT_DEFAULT,
     ):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -146,6 +155,9 @@ class MemoryStore:
         # 阶段30：judge 返回 "merge" 时调用，把同一事实的详略两版融合成一条。
         # 默认 None（不融合），只有 cli.py 注入 llm_merge 才启用。
         self.merger = merger
+        # 阶段42：永久记忆上限，取 30/50/100 三档，非法值回退默认。
+        self.permanent_limit = (permanent_limit if permanent_limit in PERMANENT_LIMITS
+                                else PERMANENT_LIMIT_DEFAULT)
         self.similar_threshold = similar_threshold
         self.fuzzy_low = fuzzy_low
         self.snapshot_count = snapshot_count
@@ -201,8 +213,9 @@ class MemoryStore:
     def _migrate_evidence(self):
         """老库补列 + 重算证据字段。幂等：已迁移过则空操作。
 
-        阶段18 约定：所有存量活跃记忆一律重算为 weak/hits=0/14 天有效期，
-        不因历史来源豁免（用户 m04502 明确"老数据按新规则重算"）。
+        阶段18 约定：所有存量活跃记忆首次补列时重算为 weak/hits=0/短 TTL，
+        不因历史来源豁免（用户 m04502 明确"老数据按新规则重算"）；
+        阶段42：迁移只针对真正新增的列，已有列的库不再触动存量 TTL（用户 m03156）。
         """
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(memories)")}
         added = []
@@ -225,10 +238,13 @@ class MemoryStore:
                 "WHERE superseded_by IS NULL",
                 (EVIDENCE_TTL_SECONDS,),
             )
+        # 阶段42：存量 TTL 不批量重算（用户 m03156：存量不改 TTL）。
+        # 永久 = evidence='strong' AND expires_at IS NULL（由列推导，无需新增列）。
+        # 存量 strong 保持原 TTL 不动，等待人工或上限降级逻辑逐步收敛。
         self.conn.commit()
         if added:
             log = sys.stderr  # 迁移日志走 stderr，不污染 CLI 的 stdout JSON
-            print(f"[memory_store] 证据分级迁移：新增列 {','.join(added)}；存量重算 weak/hits=0/14d", file=log)
+            print(f"[memory_store] 证据分级迁移：新增列 {','.join(added)}；存量重算 weak/hits=0/{EVIDENCE_TTL_SECONDS//86400}d", file=log)
 
     def close(self):
         self.conn.close()
@@ -335,6 +351,28 @@ class MemoryStore:
                             "merged", new_id, sim, f"融合旧条 {old_id} 的详略两版为一"
                         )
                     # 融合失败保守当 different，继续检查其它候选
+                if verdict == "outdated":
+                    # 阶段42：新事实明确推翻旧条 → 旧条保留但标记过时、进入 60 天衰减；
+                    # 不 supersede、不删除（用户 m03162：过时 strong 保留，人工入口自己删）。
+                    old_row = self.conn.execute(
+                        "SELECT * FROM memories WHERE id=?", (old_id,)
+                    ).fetchone()
+                    if old_row:
+                        self._snapshot("outdated", [old_row])
+                    self.conn.execute(
+                        "UPDATE memories SET metadata=json_set(COALESCE(metadata,'{}'),"
+                        "'$.outdated_by', ?, '$.outdated_at', ?), "
+                        "expires_at=?, updated_at=? WHERE id=?",
+                        (new_id, now, now + STALE_TTL_SECONDS, now, old_id),
+                    )
+                    self.conn.commit()
+                    self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata,
+                                 strong=strong)
+                    self.conn.commit()
+                    return AddResult(
+                        "outdated", new_id, sim,
+                        f"旧条 {old_id} 已过时并设 60 天衰减，新事实另存",
+                    )
                 if verdict == "contradiction":
                     # 矛盾：保留较新，标记旧条被取代；变更前写快照
                     old_row = self.conn.execute(
@@ -400,75 +438,139 @@ class MemoryStore:
         )
 
     def touch(self, mid: str, now: int = None):
-        """阶段18：一次"被采纳"的证据计数。hits+1、刷新 TTL；满 3 次转 strong（永久）。
+        """阶段42：一次"被采纳"的证据计数。hits+1、刷新 TTL；满 3 次转 strong（永久）。
 
         只有两种调用来源：（a）memory_used 回执（agent 明确采纳）；
         （b）add 命中相同内容（再次提及）。单纯 search 不调用本方法。
-        返回 None 表示该条已是 strong（幂等）或不存在。
+        永久 strong（expires_at IS NULL）不再计数（幂等）；带 TTL 的 strong
+        （过时/降级）被再次采纳则刷新 60 天窗口（仍保留其 TTL，不做永久化）。
+        返回 None 表示该条是永久 strong 或不存在。
         """
         if now is None:
             now = int(time.time())
         row = self.conn.execute(
-            "SELECT evidence, hits FROM memories WHERE id=?", (mid,)
+            "SELECT evidence, hits, expires_at FROM memories WHERE id=?", (mid,)
         ).fetchone()
-        if not row or row["evidence"] == "strong":
+        if not row:
             return None
-        hits = row["hits"] + 1
+        if row["evidence"] == "strong" and row["expires_at"] is None:
+            return None  # 永久 strong 幂等
+        hits = (row["hits"] or 0) + 1
         if hits >= STRONG_HITS:
-            self.conn.execute(
-                "UPDATE memories SET hits=?, evidence='strong', expires_at=NULL, "
-                "last_used_at=?, updated_at=? WHERE id=?",
-                (hits, now, now, mid),
-            )
+            # 只有非 strong 的普通升级路径才转永久；过时的 strong 再次采纳不复活为永久。
+            if row["evidence"] != "strong":
+                self.conn.execute(
+                    "UPDATE memories SET hits=?, evidence='strong', expires_at=NULL, "
+                    "last_used_at=?, updated_at=? WHERE id=?",
+                    (hits, now, now, mid),
+                )
+                expires = None
+            else:
+                self.conn.execute(
+                    "UPDATE memories SET hits=?, expires_at=?, last_used_at=?, updated_at=? WHERE id=?",
+                    (hits, now + STALE_TTL_SECONDS, now, now, mid),
+                )
+                expires = now + STALE_TTL_SECONDS
         else:
+            ttl = STALE_TTL_SECONDS if row["evidence"] == "strong" else EVIDENCE_TTL_SECONDS
             self.conn.execute(
                 "UPDATE memories SET hits=?, expires_at=?, last_used_at=?, updated_at=? WHERE id=?",
-                (hits, now + EVIDENCE_TTL_SECONDS, now, now, mid),
+                (hits, now + ttl, now, now, mid),
             )
+            expires = now + ttl
         self.conn.commit()
-        return {"id": mid, "hits": hits, "evidence": "strong" if hits >= STRONG_HITS else "weak",
-                "expires_at": None if hits >= STRONG_HITS else now + EVIDENCE_TTL_SECONDS}
+        return {"id": mid, "hits": hits,
+                "evidence": "strong" if hits >= STRONG_HITS or row["evidence"] == "strong" else "weak",
+                "expires_at": expires}
+
+    def _delete_with_snapshot(self, mid: str, reason: str):
+        """快照后删除一条记忆（hits 归零删除 / 容量淘汰共用，均可回滚）。"""
+        full = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+        if full:
+            self._snapshot(reason, [full])
+        self.conn.execute("DELETE FROM memories WHERE id=?", (mid,))
+
+    def permanent_count(self) -> int:
+        """永久记忆条数 = strong 且 expires_at IS NULL（未被取代）。"""
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE evidence='strong' AND expires_at IS NULL "
+            "AND superseded_by IS NULL"
+        ).fetchone()[0]
+
+    def permanent_warning(self) -> Optional[str]:
+        """距永久上限 5 条起提醒手动清理（用户 m03156，避免误删）。"""
+        remaining = self.permanent_limit - self.permanent_count()
+        if 0 <= remaining <= PERMANENT_WARN_OFFSET:
+            return ("您的永久记忆即将达到上限。请前往记忆管理后台手动清理不需要的记忆。"
+                    f"（当前上限 {self.permanent_limit}，剩余 {remaining} 条）")
+        return None
+
+    def _check_permanent_limit(self, now: int) -> Optional[str]:
+        """新写入 permanent 超限时：把新条降级为带 TTL 的 strong，不删任何旧记忆。
+
+        返回警告文案（供 cmd_add 回执），未超限返回 None。
+        """
+        if self.permanent_count() < self.permanent_limit:
+            return self.permanent_warning()
+        # 超限：新条降级为 60 天 TTL 的 strong（仍在库、可检索、会衰减）
+        latest = self.conn.execute(
+            "SELECT id FROM memories WHERE superseded_by IS NULL "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        ).fetchone()
+        if latest:
+            self.conn.execute(
+                "UPDATE memories SET evidence='strong', expires_at=?, "
+                "metadata=json_set(COALESCE(metadata,'{}'),'$.demoted_reason','permanent-limit') "
+                "WHERE id=?",
+                (now + STALE_TTL_SECONDS, latest["id"]),
+            )
+        return (f"永久记忆已达上限 {self.permanent_limit}，新记忆已降级为 60 天 TTL 的 strong "
+                "（不删除任何旧记忆）。请前往记忆管理后台手动清理不需要的记忆。")
 
     def sweep(self, now: int = None) -> dict:
-        """阶段18：淘汰 14 天无活跃（未达 3 次采纳）的 weak；写快照可回滚。
+        """阶段42 双向衰减 sweep（用户 m03156/m03162 拍板）：
 
-        先淘汰过期 weak，再在总数超上限时继续淘汰最旧的 weak；
-        strong 永不被 TTL 淘汰；若 strong 也已超上限，只告警不删（返回 warnings）。
+        - 任意记忆 TTL 到点且未召回 → hits-1 并重置窗口；
+          weak 重置 15 天，带 TTL 的 strong（过时/超限降级）重置 60 天；
+        - **hits 从 1 降到 0 → 直接快照删除**（无 15 天等待期）；
+        - 永久 strong（expires_at IS NULL）无 TTL，永不衰减；
+        - 不按总量自动淘汰（避免误删）；永久上限只提醒+新条降级，不删旧记忆。
         """
         if now is None:
             now = int(time.time())
         expired = self.conn.execute(
-    "SELECT id, content FROM memories WHERE evidence='weak' AND expires_at IS NOT NULL "
+    "SELECT id, evidence, hits FROM memories WHERE expires_at IS NOT NULL "
     "AND expires_at<=? AND superseded_by IS NULL",
             (now,),
         ).fetchall()
-        removed = []
+        decayed, removed = [], []
         for r in expired:
-            full = self.conn.execute("SELECT * FROM memories WHERE id=?", (r["id"],)).fetchone()
-            self._snapshot("ttl-expired", [full])
-            self.conn.execute("DELETE FROM memories WHERE id=?", (r["id"],))
-            removed.append(r["id"])
-
-        total = self.conn.execute("SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL").fetchone()[0]
-        warnings = []
-        if total > MAX_ACTIVE_MEMORIES:
-            # 继续按 hits 少、expires_at 早的顺序淘汰 weak，直到降到上限
-            excess = total - MAX_ACTIVE_MEMORIES
-            extra = self.conn.execute(
-    "SELECT id FROM memories WHERE evidence='weak' AND superseded_by IS NULL "
-    "ORDER BY hits ASC, expires_at ASC LIMIT ?",
-                (excess,),
-            ).fetchall()
-            for r in extra:
-                full = self.conn.execute("SELECT * FROM memories WHERE id=?", (r["id"],)).fetchone()
-                self._snapshot("capacity-evict", [full])
-                self.conn.execute("DELETE FROM memories WHERE id=?", (r["id"],))
+            hits = (r["hits"] or 0) - 1
+            if hits <= 0:
+                # hits 1→0：直接删除（与 2→1、3→2 的等待期不同）
+                self._delete_with_snapshot(r["id"], "hits-zero")
                 removed.append(r["id"])
-            total -= len(extra)
-            if total > MAX_ACTIVE_MEMORIES:
-                warnings.append(f"活跃记忆 {total} 条仍超上限 {MAX_ACTIVE_MEMORIES}，其中 strong 过多（只告警不删）")
+            else:
+                ttl = STALE_TTL_SECONDS if r["evidence"] == "strong" else EVIDENCE_TTL_SECONDS
+                self.conn.execute(
+                    "UPDATE memories SET hits=?, expires_at=?, updated_at=? WHERE id=?",
+                    (hits, now + ttl, now, r["id"]),
+                )
+                decayed.append({"id": r["id"], "hits": hits, "evidence": r["evidence"]})
+
+        total = self.conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL"
+        ).fetchone()[0]
+        warnings = []
+        total_warning = self.permanent_warning()
+        if total_warning:
+            warnings.append(total_warning)
         self.conn.commit()
-        return {"removed": removed, "removed_count": len(removed), "remaining": total, "warnings": warnings}
+        return {
+            "removed": removed, "removed_count": len(removed),
+            "decayed": decayed, "decayed_count": len(decayed),
+            "remaining": total, "warnings": warnings,
+        }
 
     # ---- 检索 ------------------------------------------------------------
     def search(
@@ -514,42 +616,6 @@ class MemoryStore:
             )
         self.conn.commit()
         return hits
-
-    # ---- 画像 ------------------------------------------------------------
-    def get_profile(self, max_chars: int = 1200, user_id="default") -> dict:
-        """三段式画像：偏好 / 约定 / 待确认（无身份板块——通用 agent 不必聚焦使用者身份）。
-
-        来源 kind: preference → 偏好；convention → 约定；pending → 待确认。
-        project/lesson/decision 等具体事实不进画像，只在 memory_search 命中时返回。
-        阶段37：画像只收 strong（累计 3 次采纳或用户明确「记住 X」）。weak
-        自动抽取条目不进画像——进了画像会被当已知事实，不再被检索/引用，hits
-        冻结后被 TTL 淘汰，形成循环论证。画像内容随用户调用 memory_search
-        命中并 memory_used 回执而自然增长；未被采纳的候选留在记忆库里等验证。
-        """
-        rows = self.conn.execute(
-            """SELECT content, kind, created_at, evidence, hits FROM memories
-               WHERE superseded_by IS NULL AND kind IN ('preference','convention','pending')
-                 AND evidence='strong'
-                 AND (scope_user_id IS NULL OR scope_user_id=?)
-               ORDER BY hits DESC, updated_at DESC""",
-            (user_id,),
-        ).fetchall()
-        buckets = {"偏好": [], "约定": [], "待确认": []}
-        kind_map = {"preference": "偏好", "convention": "约定", "pending": "待确认"}
-        for r in rows:
-            buckets[kind_map[r["kind"]]].append(r["content"])
-        # 按板块字符预算截断，防画像膨胀
-        budget = {"偏好": max_chars // 2, "约定": max_chars // 4, "待确认": max_chars // 4}
-        out = {}
-        for k, items in buckets.items():
-            acc, used = [], 0
-            for item in items:
-                if used + len(item) > budget[k]:
-                    break
-                acc.append(item)
-                used += len(item)
-            out[k] = acc
-        return out
 
     # ---- 维护 ------------------------------------------------------------
     def delete(self, mid: str, reason: str = "manual") -> bool:

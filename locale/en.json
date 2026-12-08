@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Cross-session Memory",
-    "description": "Cross-session memory backed by local bge-m3 ONNX embeddings and SQLite: six memory tools plus a per-turn profile section.",
+    "description": "Cross-session memory backed by local bge-m3 ONNX embeddings and SQLite: search on demand, acknowledge when used, rules installed into AGENTS.md.",
     "detail": "docs/DETAIL.md"
   }
 }

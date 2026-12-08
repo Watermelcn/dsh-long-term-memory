@@ -5,7 +5,10 @@
         provider: onnx
         minScore: 0.55
         userId: default
-        sectionEnabled: true
+        # 阶段42：永久记忆上限（30/50/100 三档，用户可改），临上限前告警
+        permanentLimit: 30
+        # AGENTS.md 使用规则文件路径；留空 = ~/.dsh/AGENTS.md
+        rulesPath: ""
         # 阶段3：写入自动化（先关，验证通过后再开）
         autoIngest: false
         checkpointBatchSize: 40
