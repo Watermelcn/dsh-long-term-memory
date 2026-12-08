@@ -3,7 +3,7 @@
 每次调用一个进程：stdin 读一行 JSON 参数，stdout 输出一行 JSON 结果。
 存储逻辑在插件本目录 memory_store.py（优先加载）；仅当本目录缺失时回退开发期 mem0-poc 副本。
 
-命令：add / search / update / delete / profile_get / profile_update / status
+命令：add / search / memory_used / sweep / update / delete / profile_get / profile_update / ingest / recheck / status
 环境变量：MEMORY_DB_PATH（默认 ~/.dsh/long-term-memory/memories.sqlite）
           MEMORY_PROVIDER（默认 onnx）
           MEMORY_MIN_SCORE（默认 0.55）
@@ -76,12 +76,16 @@ def cmd_add(store, args):
     kind = args.get("kind") or "profile_fact"
     if kind not in ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact"):
         kind = "profile_fact"
+    # 阶段37：用户明确说「记住 X」走绿色通道——直接 strong 进画像，不靠 hits 累计。
+    # 只认调用方（agent）传来的显式意图，抽取回填（cmd_ingest）不带此标志。
+    explicit = bool(args.get("explicit"))
     r = store.add(
         _text(args.get("content")),
         kind=kind,
         user_id=args.get("user_id"),
         agent_id=args.get("agent_id"),
         metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else None,
+        strong=explicit,
     )
     # 阶段18：回执行动/证据等级，便于调用方确认记忆是否被计为"再次提及"
     ev = store.conn.execute(
@@ -200,6 +204,7 @@ def cmd_profile_update(store, args):
         kind=kind,
         user_id=args.get("user_id") or "default",
         agent_id=args.get("agent_id"),
+        strong=True,  # 阶段37：用户主动要求调整画像 = 明确意图，直接 strong
     )
     return {"ok": True, "action": r.action, "id": r.id}
 
