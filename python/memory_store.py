@@ -285,6 +285,7 @@ class MemoryStore:
         agent_id: Optional[str] = None,
         run_id: Optional[str] = None,
         metadata: Optional[dict] = None,
+        strong: bool = False,
     ) -> AddResult:
         content = content.strip()
         if not content:
@@ -360,17 +361,22 @@ class MemoryStore:
                     )
                 # "different"：继续检查其他候选
 
-        self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata)
+        self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata,
+                     strong=strong)
         self.conn.commit()
         return AddResult("added", new_id, 0.0)
 
-    def _insert(self, nid, content, vec, kind, uid, aid, rid, now, metadata):
+    def _insert(self, nid, content, vec, kind, uid, aid, rid, now, metadata, strong=False):
         meta = dict(metadata or {})
         # metadata 内嵌可读时间戳镜像，便于导出/审计时不查列也能看到时间
         meta.setdefault("timestamp", now)
         meta.setdefault("updated_at", now)
         # 阶段18：session 来源单独存列（TTL/审计用），hits 首次=0，14 天有效期。
+        # 阶段37：显式「记住 X」由调用方 strong=True 直接落为永久记忆（带理由留痕），
+        # 不经过 hits 累计，与用户意图绑定而非抽取推断。
         session = meta.get("session")
+        if strong:
+            meta.setdefault("evidence_reason", "explicit-user-instruction")
         self.conn.execute(
             """INSERT INTO memories(
                  id, content, embedding, kind, scope_user_id, scope_agent_id,
@@ -388,7 +394,8 @@ class MemoryStore:
                 now,
                 now,
                 json.dumps(meta, ensure_ascii=False),
-                "weak", 0, now + EVIDENCE_TTL_SECONDS, session,
+                "strong" if strong else "weak", 0,
+                None if strong else now + EVIDENCE_TTL_SECONDS, session,
             ),
         )
 
@@ -514,15 +521,17 @@ class MemoryStore:
 
         来源 kind: preference → 偏好；convention → 约定；pending → 待确认。
         project/lesson/decision 等具体事实不进画像，只在 memory_search 命中时返回。
+        阶段37：画像只收 strong（累计 3 次采纳或用户明确「记住 X」）。weak
+        自动抽取条目不进画像——进了画像会被当已知事实，不再被检索/引用，hits
+        冻结后被 TTL 淘汰，形成循环论证。画像内容随用户调用 memory_search
+        命中并 memory_used 回执而自然增长；未被采纳的候选留在记忆库里等验证。
         """
         rows = self.conn.execute(
             """SELECT content, kind, created_at, evidence, hits FROM memories
                WHERE superseded_by IS NULL AND kind IN ('preference','convention','pending')
+                 AND evidence='strong'
                  AND (scope_user_id IS NULL OR scope_user_id=?)
-               ORDER BY
-                 CASE evidence WHEN 'strong' THEN 1 ELSE 0 END DESC,
-                 hits DESC,
-                 updated_at DESC""",
+               ORDER BY hits DESC, updated_at DESC""",
             (user_id,),
         ).fetchall()
         buckets = {"偏好": [], "约定": [], "待确认": []}
