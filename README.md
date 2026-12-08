@@ -4,23 +4,39 @@ DSH host+client bundle：跨会话长期记忆（阶段 1–5、18 全部完成�
 
 License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 
-把「用户偏好 / 约定 / 待确认」这类跨会话事实沉淀到本地 SQLite，用本地 bge-m3
-的 ONNX 向量做语义去重与检索；画像纲要每轮随系统提示注入，细节按需检索，不把
-整个记忆库塞进上下文。可选自动回填：从 DSH 会话日志增量抽取长期事实（默认关闭）。
+把「用户偏好 / 约定 / 项目事实」这类跨会话事实沉淀到本地 SQLite，用本地 bge-m3
+的 ONNX 向量做语义去重与检索；agent 按需检索、用完回执，不把整个记忆库塞进上下文。
+可选自动回填：从 DSH 会话日志增量抽取长期事实（默认关闭）。
 
-**证据分级**：每条记忆首次写入为弱证据（weak，hits=0，有效期 14 天）；本轮回答
-引用/转述了被召回的记忆时通过 `memory_used` 回执、或同一事实被再次提及，hits+1 并刷新有效期；
-累计 3 次采纳升级为强证据（strong，永久保留，不进 TTL）。弱证据 14 天无活跃或
-活跃记忆超 1000 条时淘汰并写快照，强证据超限只告警不删。画像优先展示强证据。
+**证据分级**：每条记忆首次写入为弱证据（weak，hits=0，15 天有效期）；被 `memory_search`
+召回且本轮回答实际引用/转述时通过 `memory_used` 回执，hits+1 并刷新有效期（15 天）；
+累计 3 次升级为强证据（strong，hits 保留累计值、不再衰减/删除，仅告警）。未召回则 hits
+逐次递减（3→2→1→0），hits=0 且过期时清理；strong 条目可手动设 TTL 后自然淘汰。
+no-op 的 TTL 不改存量；永久记忆上限默认 30（可在 30/50/100 中选），临近上限（剩 5 条）
+在详情页提醒手动清理，不自动删除。**注意**：功能有效性依赖 agent 知道去检索——请在
+DSH 详情页点「安装 / 更新规则」把使用规则写入 `~/.dsh/AGENTS.md`。
+
+## GitHub 用户安装后：集成 AGENTS.md（必做）
+
+记忆功能依赖 agent **知道去检索**——不写使用规则，agent 不会主动调用 `memory_search`，
+功能等于无效。安装后二选一：
+
+1. **一键安装（推荐）**：打开插件详情页，点「安装 / 更新规则」。插件会把
+   `AGENTS-SNIPPET.md` 的内容写入 `~/.dsh/AGENTS.md`（带哨兵标记、幂等、自动备份 `.bak-stage42-rules`）。
+2. **手动集成**：把本仓库 `AGENTS-SNIPPET.md` 里两个哨兵之间的内容复制到你自己的
+   `AGENTS.md`（全局或项目级均可）。仓库升级后规则有变化，重新复制或点一键更新即可。
+
+规则段落用 `<!-- dsh-long-term-memory:rules-begin -->` / `:rules-end -->` 包裹，重复安装只替换
+标记之间的内容，不动你手写的其他规则。
 
 ## 目录结构
 
 | 文件 | 作用 |
 |---|---|
-| `index.js` | Host 半：7 个记忆工具 + 动态画像 section + 自动回填调度 + 证据分级清理 + 配置面板路由 |
+| `index.js` | Host 半：5 个记忆工具 + 自动回填调度 + 证据分级清理 + 配置面板路由（含规则安装） |
 | `client.js` | Client 半：插件详情页的开关与状态面板（`plugins.bundle.config` slot） |
 | `checkpoint.js` | 增量调度器：解压会话日志、按全局 seq 增量抽取、控制每轮成本 |
-| `python/cli.py` | 一行 JSON 进、一行 JSON 出的 CLI（add/search/update/delete/profile_*/ingest/memory_used/sweep/status） |
+| `python/cli.py` | 一行 JSON 进、一行 JSON 出的 CLI（add/search/update/delete/ingest/memory_used/sweep/status/rules_check/rules_install） |
 | `python/memory_store.py` | 核心存储引擎（本仓库自包含，含 weak/strong 分级与 TTL 淘汰） |
 | `python/llm_client.py` | LLM 客户端（默认经宿主桥接跑 hy4flash；`custom` 支持 openai / anthropic 两种 API 格式） |
 | `cordis.patch.yml` | bundle 注册片段 + 默认配置 |
@@ -125,10 +141,9 @@ Ollama 路线则完全不需要在仓库里放模型。
 | `ollamaModel` | `bge-m3-gguf` | Ollama 模型名（仅 `provider=ollama` 用） |
 | `minScore` | `0.55` | 检索最低相似度（实测能挡住无关查询） |
 | `topK` | `5` | 检索返回条数 |
-| `profileMaxChars` | `1200` | 画像纲要最大字符数 |
 | `userId` | `default` | 跨会话隔离主键 |
-| `sectionEnabled` | `true` | 是否注入画像 section |
-| `sectionOrder` | `500` | section 排序权重 |
+| `permanentLimit` | `30` | 永久记忆上限：30 / 50 / 100 三档 |
+| `rulesPath` | 空（= `~/.dsh/AGENTS.md`） | 使用规则安装路径（详情页一键安装） |
 | `autoIngest` | `false` | 自动回填开关（详情页可切；开启会产生 LLM 费用） |
 | `checkpointBatchSize` | `40` | 每个会话每轮最多抽取的消息数 |
 | `maxSessionsPerRun` | `3` | 每轮最多处理几个会话（摊薄账单） |

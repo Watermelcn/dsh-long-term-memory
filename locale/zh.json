@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "跨会话长期记忆",
-    "description": "基于本地 bge-m3 ONNX 向量与 SQLite 的跨会话记忆：6 个记忆工具 + 每轮画像纲要注入。",
+    "description": "基于本地 bge-m3 ONNX 向量与 SQLite 的跨会话记忆：按需检索、用完回执，规则装进 AGENTS.md。",
     "detail": "docs/DETAIL.md"
   }
 }

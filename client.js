@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const DICT = {
       zh: {
         title: '跨会话长期记忆',
-        subtitle: '本地 bge-m3 (ONNX) + SQLite，画像每轮常驻，细节按需检索。',
+        subtitle: '本地 bge-m3 (ONNX) + SQLite，按需检索，用完回执。',
         autoIngest: '自动回填',
         autoHint: '开启后从会话日志增量抽取长期事实并写入（会调用在线 LLM，产生费用）。关闭时只靠手动 memory_add。',
         on: '已开启',
@@ -44,10 +44,20 @@ window.__ModuleLoader__.load({
         provider: 'Embedding 后端',
         dbPath: '记忆库位置',
         toWhom: '作用域',
+        permanent: '永久记忆 / 上限',
+        rulesTitle: '使用规则（AGENTS.md）',
+        rulesHint: '把「按需检索 + 用完回执」规则写入 AGENTS.md，否则 agent 不会主动检索记忆。',
+        rulesInstalled: '已安装',
+        rulesOutdated: '需更新',
+        rulesMissing: '未安装',
+        rulesInstall: '安装 / 更新规则',
+        rulesSaving: '安装中…',
+        rulesSaved: '规则已写入 AGENTS.md',
+        permanentWarning: '永久记忆提醒',
       },
       en: {
         title: 'Cross-session long-term memory',
-        subtitle: 'Local bge-m3 (ONNX) + SQLite; profile always-on, details on demand.',
+        subtitle: 'Local bge-m3 (ONNX) + SQLite; search on demand, acknowledge when used.',
         autoIngest: 'Auto backfill',
         autoHint: 'When on, incrementally extracts long-term facts from session logs (calls an online LLM; incurs cost). When off, only manual memory_add writes.',
         on: 'On',
@@ -69,6 +79,16 @@ window.__ModuleLoader__.load({
         provider: 'Embedding backend',
         dbPath: 'Database path',
         toWhom: 'Scope',
+        permanent: 'Permanent / limit',
+        rulesTitle: 'Usage rules (AGENTS.md)',
+        rulesHint: 'Writes "search on demand + acknowledge when used" rules into AGENTS.md; without them the agent won\'t search memory.',
+        rulesInstalled: 'Installed',
+        rulesOutdated: 'Needs update',
+        rulesMissing: 'Not installed',
+        rulesInstall: 'Install / update rules',
+        rulesSaving: 'Installing…',
+        rulesSaved: 'Rules written to AGENTS.md',
+        permanentWarning: 'Permanent memory warning',
       },
     }
 
@@ -141,6 +161,26 @@ window.__ModuleLoader__.load({
           .catch((error) => setState({ phase: 'ready', payload: state.payload, saveError: String(error), saving: false }))
       }
 
+      const installRules = () => {
+        setState((s) => ({ ...s, rulesSaving: true }))
+        fetch(ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ action: 'install_rules' }),
+        })
+          .then((r) => r.json())
+          .then((payload) => {
+            if (payload.ok) {
+              setState((s) => ({ ...s, rulesSaving: false, rulesSaved: true,
+                payload: { ...s.payload, rulesInstalled: true, rulesCurrent: true } }))
+              setTimeout(load, 800)
+            } else {
+              setState((s) => ({ ...s, rulesSaving: false, saveError: payload.error || t('saveFailed') }))
+            }
+          })
+          .catch((error) => setState((s) => ({ ...s, rulesSaving: false, saveError: String(error) })))
+      }
+
       const payload = state.payload
       if (state.phase === 'loading' || !payload) {
         return h('div', { style: { ...HINT, color: token('text-secondary', 'inherit') } }, t('loading'))
@@ -194,9 +234,34 @@ window.__ModuleLoader__.load({
         h(Stat, { label: t('memoryCount'), value: `${payload.activeCount ?? 0} / ${payload.count ?? 0}` }),
         h(Stat, { label: t('hitsAdopted'), value: `${payload.hits?.adopted ?? 0} / ${payload.activeCount ?? 0}` }),
         h(Stat, { label: t('hitsTotal'), value: String(payload.hits?.totalHits ?? 0) }),
+        h(Stat, { label: t('permanent'), value: `${payload.permanentCount ?? 0} / ${payload.permanentLimit ?? 30}` }),
         h(Stat, { label: t('snapshots'), value: String(payload.snapshots ?? 0) }),
         h(Stat, { label: t('lastIngest'), value: payload.lastIngestAt ? clock(payload.lastIngestAt) : t('never') }),
         h(Stat, { label: t('provider'), value: String(payload.provider || '--') })),
+
+      // 永久记忆上限提醒
+      payload.warning ? h('div', {
+        style: { ...HINT, color: token('text-danger', '#CE5A5A'), border: '1px solid ' + token('text-danger', '#CE5A5A'), borderRadius: '8px', padding: '8px 12px' },
+      }, t('permanentWarning') + ': ' + String(payload.warning)) : null,
+
+      // 使用规则安装
+      h('div', {
+        style: {
+          border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.22)'),
+          borderRadius: '10px', padding: '12px 14px',
+          background: token('bg-elevated', 'transparent'),
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '14px',
+        },
+      },
+        h('div', { style: { flex: '1 1 auto' } },
+          h('div', { style: { fontWeight: '600', marginBottom: '4px' } },
+            t('rulesTitle') + ' · ' + (payload.rulesCurrent ? t('rulesInstalled') : payload.rulesInstalled ? t('rulesOutdated') : t('rulesMissing'))),
+          h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('rulesHint')),
+          state.rulesSaved ? h('div', { style: { ...HINT, color: token('text-success', '#3FA46A'), marginTop: '4px' } }, t('rulesSaved')) : null),
+        h('button', {
+          type: 'button', onClick: installRules, disabled: Boolean(state.rulesSaving),
+          style: { ...btnStyle(), flex: '0 0 auto' },
+        }, state.rulesSaving ? t('rulesSaving') : t('rulesInstall'))),
 
       // 最近事实
       h('div', null,

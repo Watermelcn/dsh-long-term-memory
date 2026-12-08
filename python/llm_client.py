@@ -24,7 +24,7 @@ CRED = Path.home() / ".dsh" / ".credentials.yaml"
 KINDS = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
 
 EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白名单之一、且值得跨会话长期记住的事实。
-全局画像应极其克制：宁缺毋滥，拿不准就不记。
+记忆应极其克制：宁缺毋滥，拿不准就不记。
 
 【四类白名单】
 1. 长期偏好：用户"通常/一直/习惯"如何（如"习惯用中文思考""偏好简洁直接的回答"）。
@@ -40,7 +40,7 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白
 - 长期偏好→preference；用户明说的待办/待确认→pending；
 - 用户明确要求长期遵守的通用规则→convention；项目结论/决策→project；
 - 经验教训/踩坑→lesson；已做出的技术或业务决策→decision。
-拿不准属于哪一类的，宁可记 project（只按需召回，不进画像），也不要记为 preference/convention 污染画像。
+拿不准属于哪一类的，宁可记 project（只按需召回），也不要记为 preference/convention。
 - 经验教训/踩坑即使写成"要…""必须…""应该…"的祈使句，也记 lesson、不升格 convention；
   只有用户明确说"以后所有项目都这样"才进 convention（祈使语气不等于规则）。
 
@@ -82,7 +82,7 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白
 2. 标识符、命令、路径、API 名保持原样不翻译。
 3. 同一事实只记一次；对话里反复强调也不重复列。
 4. 用户身份信息（职业、职位、角色，如"我是某行业销售经理"）不要记为 preference，
-   应记为 project 或不记；这类信息只供 memory_search 按需召回，不进常驻画像。
+   应记为 project 或不记；这类信息只供 memory_search 按需召回。
 
 【示例】
 反例（不要记）：
@@ -108,13 +108,16 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白
   subject="用户", action_or_state="偏好用 .NET ZipFile 而非 Compress-Archive 做文件打包",
   identifiers=[".NET ZipFile","Compress-Archive"]。"""
 
-JUDGE_SYSTEM = """判断两句中文记忆的语义关系，只输出一个词：
+JUDGE_SYSTEM = """判断两句中文记忆的语义关系（句子A=新事实，句子B=已有旧记忆），只输出一个词：
 - same: 语义相同（同义改写）
 - merge: 两句描述同一核心事实但各有关键细节，需要融合成一条才完整。
   典型：A"主力 HY4 Flash，弃用 MiniMax"，B"主力 HY4 Flash，不改默认配置、手动切换"——
   同指"主力模型切换"事件但关键点不同，应输出 merge。
 - different: 两个不同的事实（核心主体/事件不同）
 - contradiction: 语义冲突矛盾（包括肯定 vs 否定，如"我玩A股"与"我不玩A股"）
+- outdated: 句子B描述的旧事实已被句子A推翻/取代（明确的时间先后，旧结论不再成立）。
+  典型：A"我现在改用 HY4 Flash 做主力"，B"用户主力模型是 MiniMax"——
+  B 是过期信息，应标 outdated。若只是抽象冲突、无新旧时序，判 contradiction。
 注意：详略差异、措辞发散、附加细节不算 different；只有核心事实不同才是 different。
 不要把"同一事件的两种表述"判成 different。不要输出任何其他文字。"""
 
@@ -319,7 +322,7 @@ def extract_facts(messages: list) -> list:
 
 
 def llm_judge(new: str, old: str) -> str:
-    """给 MemoryStore.add 的 judge 回调：返回 same/merge/different/contradiction。"""
+    """给 MemoryStore.add 的 judge 回调：返回 same/merge/different/contradiction/outdated。"""
     try:
         # thinking 模型（hy4flash）的 16-token 预算会被 thinking 吃光导致 content 空，
         # 判定需留余量（默认 64，可由 MEMORY_LLM_JUDGE_MAX_TOKENS 覆盖）。
@@ -333,6 +336,9 @@ def llm_judge(new: str, old: str) -> str:
         return "different"  # 判定失败一律保守当不同，绝不误合并
     if "contradiction" in raw:
         return "contradiction"
+    # 阶段42：outdated 优先于 different（旧条被新条明确取代）。
+    if re.search(r"\boutdated\b", raw):
+        return "outdated"
     # 阶段30：merge 优先于 same 判定（"\bsame\b" 不会匹配 "merge"，可直接查）。
     if re.search(r"\bmerge\b", raw):
         return "merge"

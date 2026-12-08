@@ -3,7 +3,7 @@
 每次调用一个进程：stdin 读一行 JSON 参数，stdout 输出一行 JSON 结果。
 存储逻辑在插件本目录 memory_store.py（优先加载）；仅当本目录缺失时回退开发期 mem0-poc 副本。
 
-命令：add / search / memory_used / sweep / update / delete / profile_get / profile_update / ingest / recheck / status
+命令：add / search / memory_used / sweep / update / delete / ingest / recheck / status / rules_check / rules_install
 环境变量：MEMORY_DB_PATH（默认 ~/.dsh/long-term-memory/memories.sqlite）
           MEMORY_PROVIDER（默认 onnx）
           MEMORY_MIN_SCORE（默认 0.55）
@@ -11,6 +11,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -44,7 +45,7 @@ def _save_state(state):
 
 
 class _NoopBackend:
-    """纯 SQLite 操作（profile_get/status/delete）无需加载 embedding 模型。"""
+    """纯 SQLite 操作（status/delete/recheck 等）无需加载 embedding 模型。"""
 
     name = "noop"
 
@@ -59,12 +60,14 @@ def build_store(need_embedding=True):
     # 0.75 进入 LLM 判定带（judge 新增 merge 判定，融合详略两版）。
     similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.85"))
     fuzzy_low = float(os.environ.get("MEMORY_FUZZY_LOW", "0.75"))
+    permanent_limit = int(os.environ.get("MEMORY_PERMANENT_LIMIT", "30"))
     return MemoryStore(
         DEFAULT_DB,
         backend=backend,
         similar_threshold=similar_threshold,
         fuzzy_low=fuzzy_low,
         merger=llm_merge,  # 阶段30：judge 判 merge 时融合详略两版
+        permanent_limit=permanent_limit,  # 阶段42：永久上限 30/50/100
     )
 
 
@@ -76,7 +79,7 @@ def cmd_add(store, args):
     kind = args.get("kind") or "profile_fact"
     if kind not in ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact"):
         kind = "profile_fact"
-    # 阶段37：用户明确说「记住 X」走绿色通道——直接 strong 进画像，不靠 hits 累计。
+    # 阶段37：用户明确说「记住 X」走绿色通道——直接 strong 永久记忆，不靠 hits 累计。
     # 只认调用方（agent）传来的显式意图，抽取回填（cmd_ingest）不带此标志。
     explicit = bool(args.get("explicit"))
     r = store.add(
@@ -91,11 +94,17 @@ def cmd_add(store, args):
     ev = store.conn.execute(
         "SELECT evidence, hits FROM memories WHERE id=?", (r.id,)
     ).fetchone()
+    # 阶段42：新增永久记忆后检查上限：剩余≤5 提醒；已满则新条已降级并告警。
+    warning = None
+    if r.action in ("added", "outdated") and ev and ev["evidence"] == "strong" \
+            and (ev["hits"] or 0) == 0:
+        warning = store._check_permanent_limit(int(time.time()))
     return {
         "action": r.action, "id": r.id,
         "similarity": round(r.similarity, 4), "detail": r.detail,
         "evidence": (ev["evidence"] if ev else None),
         "hits": (ev["hits"] if ev else None),
+        "warning": warning,
     }
 
 
@@ -181,32 +190,6 @@ def cmd_delete(store, args):
     if not mid:
         return {"ok": False, "error": "delete 需要 id"}
     return {"ok": store.delete(mid, args.get("reason") or "manual")}
-
-
-def cmd_profile_get(store, args):
-    max_chars = max(200, min(2400, int(args.get("max_chars") or 1200)))
-    return store.get_profile(max_chars=max_chars, user_id=args.get("user_id") or "default")
-
-
-def cmd_profile_update(store, args):
-    """画像条目更新：给 id 就改内容，否则按 kind 新增一条画像事实。"""
-    mid = _text(args.get("id"), 128)
-    content = _text(args.get("content"))
-    if not content:
-        return {"ok": False, "error": "profile_update 需要 content"}
-    if mid:
-        return {"ok": store.update(mid, content)}
-    kind = args.get("kind") or "preference"
-    if kind not in ("preference", "convention", "pending"):
-        kind = "preference"
-    r = store.add(
-        content,
-        kind=kind,
-        user_id=args.get("user_id") or "default",
-        agent_id=args.get("agent_id"),
-        strong=True,  # 阶段37：用户主动要求调整画像 = 明确意图，直接 strong
-    )
-    return {"ok": True, "action": r.action, "id": r.id}
 
 
 def cmd_ingest(store, args):
@@ -339,6 +322,65 @@ def cmd_recheck(store, args):
     }
 
 
+RULES_BEGIN = "<!-- dsh-long-term-memory:rules-begin -->"
+RULES_END = "<!-- dsh-long-term-memory:rules-end -->"
+
+
+def _rules_snippet():
+    """读取本仓库的 AGENTS-SNIPPET.md（UTF-8，无 BOM）。"""
+    path = HERE.parent / "AGENTS-SNIPPET.md"
+    if not path.exists():
+        raise FileNotFoundError("找不到 AGENTS-SNIPPET.md：" + str(path))
+    text = path.read_text(encoding="utf-8")
+    if "\ufffd" in text:
+        raise ValueError("AGENTS-SNIPPET.md 解码异常（乱码）")
+    if RULES_BEGIN not in text or RULES_END not in text:
+        raise ValueError("AGENTS-SNIPPET.md 缺少哨兵标记")
+    return text.strip() + "\n"
+
+
+def cmd_rules_check(store, args):
+    """检查目标 AGENTS.md 是否已安装/是否最新（只读，不改动）。"""
+    target = Path(args.get("path") or (Path.home() / ".dsh" / "AGENTS.md"))
+    if not target.exists():
+        return {"installed": False, "current": False, "path": str(target), "note": "文件不存在"}
+    text = target.read_text(encoding="utf-8")
+    snippet = _rules_snippet()
+    begin = text.find(RULES_BEGIN)
+    end = text.find(RULES_END)
+    installed = begin >= 0 and end > begin
+    current = installed and text[begin:end + len(RULES_END)].strip() == snippet.strip()
+    return {"installed": installed, "current": current, "path": str(target)}
+
+
+def cmd_rules_install(store, args):
+    """把【使用规则】幂等写入目标 AGENTS.md（带哨兵，重复调用只更新标记段）。"""
+    target = Path(args.get("path") or (Path.home() / ".dsh" / "AGENTS.md"))
+    snippet = _rules_snippet()
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        original = ""
+    else:
+        original = target.read_text(encoding="utf-8")
+    begin = original.find(RULES_BEGIN)
+    end = original.find(RULES_END)
+    if begin >= 0 and end > begin:
+        merged = original[:begin] + snippet + original[end + len(RULES_END):]
+        action = "updated"
+    else:
+        sep = "" if not original or original.endswith("\n") else "\n"
+        merged = original + sep + "\n" + snippet
+        action = "appended"
+    # 备份原文件（字节级一致，便于回滚）
+    if original:
+        bak = target.with_suffix(target.suffix + ".bak-stage42-rules")
+        bak.write_text(original, encoding="utf-8")
+    # 显式 UTF-8、无 BOM 写入（禁止 Set-Content）
+    target.write_text(merged, encoding="utf-8", newline="\n")
+    return {"ok": True, "action": action, "path": str(target),
+            "bytes": len(merged.encode("utf-8"))}
+
+
 def cmd_status(store, _args):
     """插件详情页展示用的状态：条数、快照数、最近事实、上次回填时间。"""
     try:
@@ -368,6 +410,10 @@ def cmd_status(store, _args):
         "snapshots": store.num_snapshots(),
         "recent": recent,
         "lastIngestAt": last_ingest_at,
+        # 阶段42：永久记忆上限与提醒
+        "permanentCount": store.permanent_count(),
+        "permanentLimit": store.permanent_limit,
+        "warning": store.permanent_warning(),
     }
 
 
@@ -376,13 +422,13 @@ COMMANDS = {
     "search": cmd_search,
     "update": cmd_update,
     "delete": cmd_delete,
-    "profile_get": cmd_profile_get,
-    "profile_update": cmd_profile_update,
     "ingest": cmd_ingest,
     "recheck": cmd_recheck,
     "memory_used": cmd_memory_used,
     "sweep": cmd_sweep,
     "status": cmd_status,
+    "rules_check": cmd_rules_check,
+    "rules_install": cmd_rules_install,
 }
 
 
@@ -402,7 +448,7 @@ def main():
         fn = COMMANDS.get(command)
         if not fn:
             raise ValueError("未知命令：" + command + "（可选 " + "/".join(COMMANDS) + "）")
-        no_embedding = command in ("profile_get", "status", "delete", "recheck", "memory_used", "sweep")
+        no_embedding = command in ("status", "delete", "recheck", "memory_used", "sweep", "rules_check", "rules_install")
         store = build_store(need_embedding=not no_embedding)
         try:
             result = fn(store, args)
