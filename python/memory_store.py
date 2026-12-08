@@ -600,5 +600,13 @@ class MemoryStore:
             "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL"
         ).fetchone()[0]
 
+    def hit_stats(self) -> dict:
+        """活跃记忆的 hits 统计：被引用过的条数与累计命中次数。"""
+        row = self.conn.execute(
+            "SELECT COUNT(*) FILTER (WHERE hits > 0), COALESCE(SUM(hits), 0) "
+            "FROM memories WHERE superseded_by IS NULL"
+        ).fetchone()
+        return {"adopted": row[0], "totalHits": row[1]}
+
     def num_snapshots(self) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]

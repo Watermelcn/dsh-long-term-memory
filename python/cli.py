@@ -364,6 +364,7 @@ def cmd_status(store, _args):
         "provider": os.environ.get("MEMORY_PROVIDER", "onnx"),
         "count": store.count(),          # total：含 superseded 历史行
         "activeCount": store.active_count(),  # active：排除 superseded
+        "hits": store.hit_stats(),       # 活跃记忆 hits：adopted / totalHits
         "snapshots": store.num_snapshots(),
         "recent": recent,
         "lastIngestAt": last_ingest_at,

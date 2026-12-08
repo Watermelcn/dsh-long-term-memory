@@ -604,6 +604,7 @@ export function apply(ctx, config) {
                 provider: result.provider,
                 count: result.count ?? 0,
                 activeCount: result.activeCount ?? result.count ?? 0,
+                hits: result.hits ?? { adopted: 0, totalHits: 0 },
                 snapshots: result.snapshots ?? 0,
                 recent: Array.isArray(result.recent) ? result.recent : [],
                 lastIngestAt: result.lastIngestAt ?? null,
