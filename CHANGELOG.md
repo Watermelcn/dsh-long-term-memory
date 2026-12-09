@@ -2,6 +2,15 @@
 
 本文件由 standard-version 自动生成，请勿手工编辑。
 
+### [0.2.2](https://github.com/Watermelcn/dsh-long-term-memory/compare/v0.2.1...v0.2.2) (2026-12-09)
+
+
+### ✨ 新功能
+
+* 统计页增加 hits 统计（已引用/活跃 + 累计命中）(stage41) ([3857b09](https://github.com/Watermelcn/dsh-long-term-memory/commit/3857b099523ce9e4ae28cec6dfe8f55b49361ad7))
+* 阶段42 双向hits衰减+永久记忆上限+画像下线迁AGENTS.md ([8f181ef](https://github.com/Watermelcn/dsh-long-term-memory/commit/8f181ef9318c6684c032d68e989821bb028619b2))
+* 阶段43 记忆管理后台 分页列表+二次确认删除 ([4fb8b83](https://github.com/Watermelcn/dsh-long-term-memory/commit/4fb8b835f6f4d47e85f914b0891461a54413ad2d))
+
 ### [0.2.1](///compare/v0.2.0...v0.2.1) (2026-12-08)
 
 
