@@ -1,6 +1,6 @@
 {
   "name": "@watermelcn/dsh-long-term-memory",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Cross-session long-term memory backed by local bge-m3 ONNX embeddings and SQLite. Adds a config panel in the plugin detail page for toggling auto backfill.",
