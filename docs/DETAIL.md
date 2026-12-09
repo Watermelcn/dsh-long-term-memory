@@ -24,6 +24,8 @@ strong 可手动设 60 天 TTL 淘汰。永久记忆上限默认 30（30/50/100 
 | `memory_update` | 按 id 改内容（"之前那条改成 Y"） |
 | `memory_delete` | 按 id 删除（留快照） |
 | `rules_install` / `rules_check`（内部） | 安装/检查 AGENTS.md 使用规则（详情页按钮触发） |
+| `list`（内部） | 分页列出活跃记忆（详情页「记忆管理后台」用） |
+| `delete`（内部） | 按 id 删除，route 强制 `confirm:true` + 前端二次确认弹窗，写快照可回滚 |
 | `ingest`（内部） | 从会话日志抽取事实入库（自动回填用，不直接暴露给模型） |
 | `sweep`（内部） | 证据分级清理：淘汰过期 weak 与超上限 weak，写快照；宿主每 24h 自动跑 |
 

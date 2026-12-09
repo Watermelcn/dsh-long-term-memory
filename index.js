@@ -24,6 +24,9 @@ const POC = resolve(HERE, "..", "mem0-poc");
 const DEFAULT_DB = "~/.dsh/long-term-memory/memories.sqlite";
 /** 插件详情页配置面板读取/切换开关用的本地路由。 */
 const ROUTE = "/plugins/long-term-memory/status";
+/** 阶段43：记忆管理后台（分页列表 / 二次确认删除）。 */
+const LIST_ROUTE = "/plugins/long-term-memory/list";
+const DELETE_ROUTE = "/plugins/long-term-memory/delete";
 /** Python 子进程回调宿主 LLM（workbuddy/hy4flash）的本地桥接路由。 */
 const LLM_ROUTE = "/plugins/long-term-memory/llm";
 /** 阶段16：每次加载生成随机 token，仅通过环境变量交给自己的 Python 子进程，
@@ -138,7 +141,7 @@ async function callCli(ctx, config, command, args) {
     // 工具名 → CLI 命令名（CLI 用短名 add/search/...，status 同名）。
     const CLI_COMMANDS = {
       memory_add: "add", memory_search: "search", memory_update: "update",
-      memory_delete: "delete", status: "status",
+      memory_delete: "delete", status: "status", list: "list",
       memory_used: "memory_used", sweep: "sweep", recheck: "recheck",
       rules_check: "rules_check", rules_install: "rules_install",
     };
@@ -487,7 +490,7 @@ export function apply(ctx, config) {
     };
 
     try {
-      return ctx.webServer.register({
+      ctx.webServer.register({
         kind: "exact",
         path: ROUTE,
         handler: async (req, res) => {
@@ -568,10 +571,77 @@ export function apply(ctx, config) {
           }
         },
       }, "long-term-memory: config panel route");
+
+      // 阶段43：记忆管理后台——分页列出活跃记忆（只读，无 embedding）。
+      ctx.webServer.register({
+        kind: "exact",
+        path: LIST_ROUTE,
+        handler: async (req, res) => {
+          try {
+            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (req.method !== "GET" && req.method !== "HEAD") {
+              res.statusCode = 405;
+              res.setHeader("allow", "GET");
+              res.end();
+              return;
+            }
+            const url = new URL(req.url || LIST_ROUTE, "http://localhost");
+            const filter = url.searchParams.get("filter") === "permanent" ? "permanent" : "";
+            const limit = url.searchParams.get("limit") || "20";
+            const offset = url.searchParams.get("offset") || "0";
+            const result = await callCli(ctx, cfg, "list", { filter, limit, offset });
+            send(res, result);
+          } catch (error) {
+            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+          }
+        },
+      }, "long-term-memory: memory list route");
+
+      // 阶段43：删除记忆——强制 confirm:true 兜底（前端另有二次确认弹窗）。
+      ctx.webServer.register({
+        kind: "exact",
+        path: DELETE_ROUTE,
+        handler: async (req, res) => {
+          try {
+            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (req.method !== "POST") {
+              res.statusCode = 405;
+              res.setHeader("allow", "POST");
+              res.end();
+              return;
+            }
+            const chunks = [];
+            let size = 0;
+            for await (const chunk of req) {
+              size += chunk.length;
+              if (size > 4096) break;
+              chunks.push(chunk);
+            }
+            let body = {};
+            try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
+            catch { send(res, { ok: false, error: "BAD_JSON" }, 400); return; }
+            const id = typeof body.id === "string" ? body.id.trim() : "";
+            if (!/^[A-Za-z0-9_-]{8,128}$/.test(id)) {
+              send(res, { ok: false, error: "INVALID_ID" }, 400);
+              return;
+            }
+            if (body.confirm !== true) {
+              send(res, { ok: false, error: "DELETE_NEEDS_CONFIRM" }, 400);
+              return;
+            }
+            const result = await callCli(ctx, cfg, "delete", { id, reason: "manual-ui" });
+            send(res, result);
+          } catch (error) {
+            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+          }
+        },
+      }, "long-term-memory: memory delete route");
     } catch (error) {
-      warn("配置路由注册失败：" + String(error?.message ?? error));
+      warn("配置/管理路由注册失败：" + String(error?.message ?? error));
+      // 三条路由中任一注册失败都返回统一 disposer，避免泄漏。
       return () => {};
     }
+    return () => {};
   }, "long-term-memory: config panel route effect");
 
   // ---- 阶段12：宿主 LLM 桥接 ----

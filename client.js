@@ -18,6 +18,8 @@ window.__ModuleLoader__.load({
 
     const NS = 'longTermMemoryConfig'
     const ROUTE = '/plugins/long-term-memory/status'
+    const LIST_ROUTE = '/plugins/long-term-memory/list'
+    const DELETE_ROUTE = '/plugins/long-term-memory/delete'
 
     const DICT = {
       zh: {
@@ -54,6 +56,27 @@ window.__ModuleLoader__.load({
         rulesSaving: '安装中…',
         rulesSaved: '规则已写入 AGENTS.md',
         permanentWarning: '永久记忆提醒',
+        manageTitle: '记忆管理后台',
+        manageHint: '按更新时间倒序列出活跃记忆；删除前会二次确认，删除会留快照可回滚。',
+        manageLoad: '加载列表',
+        manageLoading: '加载中…',
+        manageEmpty: '暂无活跃记忆',
+        manageFilterAll: '全部活跃',
+        manageFilterPermanent: '仅永久记忆',
+        managePrev: '上一页',
+        manageNext: '下一页',
+        managePage: '第 {p} 页 / 共 {n} 页',
+        deleteBtn: '删除',
+        deleteConfirmTitle: '确认删除这条记忆？',
+        deleteConfirmHint: '删除后会写入快照，可从快照回滚。此操作不可在界面上一键撤销。',
+        deleteConfirm: '确认删除',
+        deleteCancel: '取消',
+        deleteDeleting: '删除中…',
+        deleteDone: '已删除',
+        deleteFailed: '删除失败',
+        confirmRequired: '请确认后再删除',
+        permanentBadge: '永久',
+        hitsBadge: 'hits',
       },
       en: {
         title: 'Cross-session long-term memory',
@@ -89,6 +112,27 @@ window.__ModuleLoader__.load({
         rulesSaving: 'Installing…',
         rulesSaved: 'Rules written to AGENTS.md',
         permanentWarning: 'Permanent memory warning',
+        manageTitle: 'Memory manager',
+        manageHint: 'Active memories, newest first. Deletion asks for confirmation and writes a rollback snapshot.',
+        manageLoad: 'Load list',
+        manageLoading: 'Loading…',
+        manageEmpty: 'No active memories',
+        manageFilterAll: 'All active',
+        manageFilterPermanent: 'Permanent only',
+        managePrev: 'Prev',
+        manageNext: 'Next',
+        managePage: 'Page {p} / {n}',
+        deleteBtn: 'Delete',
+        deleteConfirmTitle: 'Delete this memory?',
+        deleteConfirmHint: 'A rollback snapshot will be written. This cannot be undone from the UI in one click.',
+        deleteConfirm: 'Confirm delete',
+        deleteCancel: 'Cancel',
+        deleteDeleting: 'Deleting…',
+        deleteDone: 'Deleted',
+        deleteFailed: 'Delete failed',
+        confirmRequired: 'Please confirm before deleting',
+        permanentBadge: 'Permanent',
+        hitsBadge: 'hits',
       },
     }
 
@@ -181,6 +225,47 @@ window.__ModuleLoader__.load({
           .catch((error) => setState((s) => ({ ...s, rulesSaving: false, saveError: String(error) })))
       }
 
+      // 阶段43：记忆管理后台——分页列表 + 二次确认删除。
+      const PAGE_SIZE = 20
+      const loadList = React.useCallback((filter, offset) => {
+        const f = filter || state.manageFilter || 'all'
+        const o = offset == null ? (state.manageOffset || 0) : offset
+        setState((s) => ({ ...s, manageLoading: true, manageFilter: f, manageOffset: o }))
+        const q = '?filter=' + (f === 'permanent' ? 'permanent' : 'all') +
+          '&limit=' + PAGE_SIZE + '&offset=' + o
+        fetch(LIST_ROUTE + q, { headers: { accept: 'application/json' }, cache: 'no-store' })
+          .then((r) => r.json())
+          .then((data) => setState((s) => ({ ...s, manageLoading: false, manageData: data })))
+          .catch((error) => setState((s) => ({ ...s, manageLoading: false, manageData: { ok: false, error: String(error) } })))
+      }, [state.manageFilter, state.manageOffset])
+
+      const askDelete = (item) => setState((s) => ({ ...s, confirmTarget: item, deleteDone: false }))
+      const cancelDelete = () => setState((s) => ({ ...s, confirmTarget: null, deleting: false }))
+
+      // 只有带 confirm:true 才会被后端接受；这里前端再做一层显式二次确认。
+      const doDelete = () => {
+        const target = state.confirmTarget
+        if (!target) return
+        setState((s) => ({ ...s, deleting: true }))
+        fetch(DELETE_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ id: target.id, confirm: true }),
+        })
+          .then((r) => r.json())
+          .then((result) => {
+            if (result.ok) {
+              setState((s) => ({ ...s, deleting: false, confirmTarget: null, deleteDone: true }))
+              loadList(state.manageFilter, state.manageOffset)
+              setTimeout(() => setState((s) => ({ ...s, deleteDone: false })), 2000)
+              load() // 刷新统计（活跃数/永久数/提醒）
+            } else {
+              setState((s) => ({ ...s, deleting: false, deleteError: result.error || t('deleteFailed') }))
+            }
+          })
+          .catch((error) => setState((s) => ({ ...s, deleting: false, deleteError: String(error) })))
+      }
+
       const payload = state.payload
       if (state.phase === 'loading' || !payload) {
         return h('div', { style: { ...HINT, color: token('text-secondary', 'inherit') } }, t('loading'))
@@ -263,6 +348,76 @@ window.__ModuleLoader__.load({
           style: { ...btnStyle(), flex: '0 0 auto' },
         }, state.rulesSaving ? t('rulesSaving') : t('rulesInstall'))),
 
+      // 阶段43：记忆管理后台（列表 + 二次确认删除）
+      h('div', {
+        style: {
+          border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.22)'),
+          borderRadius: '10px', padding: '12px 14px',
+          background: token('bg-elevated', 'transparent'),
+        },
+      },
+        h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, t('manageTitle')),
+        h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit'), marginBottom: '10px' } }, t('manageHint')),
+        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap' } },
+          h('button', {
+            type: 'button', onClick: () => loadList(state.manageFilter === 'permanent' ? 'all' : state.manageFilter, 0),
+            style: btnStyle(),
+          }, t('manageLoad')),
+          h('button', {
+            type: 'button',
+            onClick: () => loadList(state.manageFilter === 'permanent' ? 'all' : 'permanent', 0),
+            style: {
+              ...btnStyle(),
+              border: '1px solid ' + (state.manageFilter === 'permanent' ? token('accent', '#4C7DF0') : token('border-base', 'rgba(127,127,127,0.3)')),
+            },
+          }, state.manageFilter === 'permanent' ? t('manageFilterAll') : t('manageFilterPermanent')),
+          state.deleteDone ? h('span', { style: { ...HINT, color: token('text-success', '#3FA46A') } }, t('deleteDone')) : null,
+          state.deleteError ? h('span', { style: { ...HINT, color: token('text-danger', '#CE5A5A') } }, state.deleteError) : null),
+        state.manageLoading
+          ? h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('manageLoading'))
+          : (state.manageData && Array.isArray(state.manageData.items))
+            ? h('div', null,
+                state.manageData.items.length === 0
+                  ? h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('manageEmpty'))
+                  : h('ul', {
+                      style: {
+                        margin: '0 0 8px', padding: '0', listStyle: 'none',
+                        display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '320px', overflowY: 'auto',
+                      },
+                    }, state.manageData.items.map((item) =>
+                      h('li', {
+                        key: item.id,
+                        style: {
+                          display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px',
+                          border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.18)'),
+                          borderRadius: '6px', padding: '6px 8px',
+                        },
+                      },
+                        h('div', { style: { flex: '1 1 auto', minWidth: 0, ...HINT, color: token('text-secondary', 'inherit'), wordBreak: 'break-word' } },
+                          h('div', null, String(item.content || '')),
+                          h('div', { style: { color: token('text-tertiary', 'inherit'), marginTop: '2px' } },
+                            (item.permanent ? t('permanentBadge') + ' · ' : '') +
+                            t('hitsBadge') + '=' + String(item.hits ?? 0) + ' · ' + String(item.kind || '') +
+                            (item.updated_at ? ' · ' + clock(item.updated_at) : ''))),
+                        h('button', {
+                          type: 'button', onClick: () => askDelete(item),
+                          style: { ...btnStyle(), flex: '0 0 auto', color: token('text-danger', '#CE5A5A') },
+                        }, t('deleteBtn'))))),
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+                  h('button', {
+                    type: 'button', disabled: (state.manageOffset || 0) <= 0,
+                    onClick: () => loadList(state.manageFilter, Math.max(0, (state.manageOffset || 0) - PAGE_SIZE)),
+                    style: { ...btnStyle(), opacity: (state.manageOffset || 0) <= 0 ? 0.4 : 1 },
+                  }, t('managePrev')),
+                  h('span', { style: HINT }, t('managePage').replace('{p}', String(Math.floor((state.manageOffset || 0) / PAGE_SIZE) + 1))
+                    .replace('{n}', String(Math.max(1, Math.ceil((state.manageData.total || 0) / PAGE_SIZE))))),
+                  h('button', {
+                    type: 'button', disabled: (state.manageOffset || 0) + PAGE_SIZE >= (state.manageData.total || 0),
+                    onClick: () => loadList(state.manageFilter, (state.manageOffset || 0) + PAGE_SIZE),
+                    style: { ...btnStyle(), opacity: (state.manageOffset || 0) + PAGE_SIZE >= (state.manageData.total || 0) ? 0.4 : 1 },
+                  }, t('manageNext'))))
+            : null),
+
       // 最近事实
       h('div', null,
         h('div', { style: { fontSize: '12px', fontWeight: '600', marginBottom: '6px' } }, t('recent')),
@@ -273,7 +428,42 @@ window.__ModuleLoader__.load({
 
       // 存储信息
       h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit'), wordBreak: 'break-all' } },
-        t('dbPath') + ': ' + String(payload.dbPath || ''))
+        t('dbPath') + ': ' + String(payload.dbPath || '')),
+
+      // 二次确认弹窗：显示完整内容，点「确认删除」才真正调用删除路由。
+      state.confirmTarget ? h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 9999,
+          background: 'rgba(0,0,0,0.45)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px',
+        },
+        onClick: cancelDelete,
+      },
+        h('div', {
+          style: {
+            maxWidth: '520px', width: '100%', borderRadius: '12px', padding: '18px 20px',
+            background: token('bg-elevated', 'var(--dsw-bg-elevated, #fff)'),
+            boxShadow: '0 12px 40px rgba(0,0,0,0.35)',
+            color: token('text-primary', 'inherit'),
+          },
+          onClick: (e) => e.stopPropagation(),
+        },
+          h('div', { style: { fontSize: '15px', fontWeight: '700', marginBottom: '8px' } }, t('deleteConfirmTitle')),
+          h('div', {
+            style: {
+              ...HINT, color: token('text-secondary', 'inherit'), marginBottom: '10px',
+              padding: '8px 10px', borderRadius: '6px',
+              background: 'rgba(127,127,127,0.10)', wordBreak: 'break-word',
+            },
+          }, String(state.confirmTarget.content || '')),
+          h('div', { style: { ...HINT, color: token('text-danger', '#CE5A5A'), marginBottom: '14px' } }, t('deleteConfirmHint')),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px' } },
+            h('button', { type: 'button', onClick: cancelDelete, disabled: Boolean(state.deleting), style: btnStyle() }, t('deleteCancel')),
+            h('button', {
+              type: 'button', onClick: doDelete, disabled: Boolean(state.deleting),
+              style: { ...btnStyle(), border: '1px solid ' + token('text-danger', '#CE5A5A'), color: token('text-danger', '#CE5A5A') },
+            }, state.deleting ? t('deleteDeleting') : t('deleteConfirm')))))
+      : null
       )
     }
 
