@@ -3,7 +3,7 @@
 每次调用一个进程：stdin 读一行 JSON 参数，stdout 输出一行 JSON 结果。
 存储逻辑在插件本目录 memory_store.py（优先加载）；仅当本目录缺失时回退开发期 mem0-poc 副本。
 
-命令：add / search / memory_used / sweep / update / delete / ingest / recheck / status / rules_check / rules_install
+命令：add / search / memory_used / sweep / update / delete / list / ingest / recheck / status / rules_check / rules_install
 环境变量：MEMORY_DB_PATH（默认 ~/.dsh/long-term-memory/memories.sqlite）
           MEMORY_PROVIDER（默认 onnx）
           MEMORY_MIN_SCORE（默认 0.55）
@@ -190,6 +190,46 @@ def cmd_delete(store, args):
     if not mid:
         return {"ok": False, "error": "delete 需要 id"}
     return {"ok": store.delete(mid, args.get("reason") or "manual")}
+
+
+def cmd_list(store, args):
+    """阶段43：分页列出活跃记忆，供详情页「记忆管理后台」手动清理。
+
+    只读 SQLite，不加载 embedding；filter=permanent 时只列永久 strong。
+    """
+    try:
+        limit = max(1, min(100, int(args.get("limit") or 20)))
+    except (TypeError, ValueError):
+        limit = 20
+    try:
+        offset = max(0, int(args.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    where = "superseded_by IS NULL"
+    if args.get("filter") == "permanent":
+        where += " AND evidence='strong' AND expires_at IS NULL"
+    rows = store.conn.execute(
+        f"SELECT id, content, kind, evidence, hits, expires_at, updated_at FROM memories "
+        f"WHERE {where} ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+        (limit, offset),
+    ).fetchall()
+    total = store.conn.execute(
+        f"SELECT COUNT(*) FROM memories WHERE {where}"
+    ).fetchone()[0]
+    items = [
+        {
+            "id": r["id"],
+            "content": r["content"],
+            "kind": r["kind"],
+            "evidence": r["evidence"],
+            "hits": r["hits"] or 0,
+            "expires_at": r["expires_at"],
+            "updated_at": r["updated_at"],
+            "permanent": bool(r["evidence"] == "strong" and r["expires_at"] is None),
+        }
+        for r in rows
+    ]
+    return {"ok": True, "items": items, "total": total, "limit": limit, "offset": offset}
 
 
 def cmd_ingest(store, args):
@@ -427,6 +467,7 @@ COMMANDS = {
     "memory_used": cmd_memory_used,
     "sweep": cmd_sweep,
     "status": cmd_status,
+    "list": cmd_list,
     "rules_check": cmd_rules_check,
     "rules_install": cmd_rules_install,
 }
@@ -448,7 +489,7 @@ def main():
         fn = COMMANDS.get(command)
         if not fn:
             raise ValueError("未知命令：" + command + "（可选 " + "/".join(COMMANDS) + "）")
-        no_embedding = command in ("status", "delete", "recheck", "memory_used", "sweep", "rules_check", "rules_install")
+        no_embedding = command in ("status", "list", "delete", "recheck", "memory_used", "sweep", "rules_check", "rules_install")
         store = build_store(need_embedding=not no_embedding)
         try:
             result = fn(store, args)

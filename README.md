@@ -29,6 +29,13 @@ DSH 详情页点「安装 / 更新规则」把使用规则写入 `~/.dsh/AGENTS.
 规则段落用 `<!-- dsh-long-term-memory:rules-begin -->` / `:rules-end -->` 包裹，重复安装只替换
 标记之间的内容，不动你手写的其他规则。
 
+## 记忆管理后台（手动清理）
+
+插件详情页底部有「记忆管理后台」：分页列出活跃记忆（可按「仅永久记忆」筛选），每条
+带「删除」按钮。点删除会先弹出确认框显示完整内容，**必须再点「确认删除」才会真正删除**
+（后端 route 也强制 `confirm:true`，杜绝误触/误调）。删除会写快照，可回滚。
+永久记忆达上限的提醒就是让你来这里手动清理的。
+
 ## 目录结构
 
 | 文件 | 作用 |
@@ -36,7 +43,7 @@ DSH 详情页点「安装 / 更新规则」把使用规则写入 `~/.dsh/AGENTS.
 | `index.js` | Host 半：5 个记忆工具 + 自动回填调度 + 证据分级清理 + 配置面板路由（含规则安装） |
 | `client.js` | Client 半：插件详情页的开关与状态面板（`plugins.bundle.config` slot） |
 | `checkpoint.js` | 增量调度器：解压会话日志、按全局 seq 增量抽取、控制每轮成本 |
-| `python/cli.py` | 一行 JSON 进、一行 JSON 出的 CLI（add/search/update/delete/ingest/memory_used/sweep/status/rules_check/rules_install） |
+| `python/cli.py` | 一行 JSON 进、一行 JSON 出的 CLI（add/search/update/delete/list/ingest/memory_used/sweep/status/rules_check/rules_install） |
 | `python/memory_store.py` | 核心存储引擎（本仓库自包含，含 weak/strong 分级与 TTL 淘汰） |
 | `python/llm_client.py` | LLM 客户端（默认经宿主桥接跑 hy4flash；`custom` 支持 openai / anthropic 两种 API 格式） |
 | `cordis.patch.yml` | bundle 注册片段 + 默认配置 |
