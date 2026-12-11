@@ -243,6 +243,11 @@ const toolDefs = [
         action: { type: "string" }, id: { type: "string" },
         similarity: { type: "number" }, detail: { type: "string" },
         evidence: { type: "string" }, hits: { type: "number" },
+        // 阶段42 永久记忆上限告警：有值时为提示字符串，通常为 null。
+        // 宿主 output schema 校验器只接受单一 type（不支持 type 数组），
+        // 且 additionalProperties:false 要求字段必须声明。故这里按 string
+        // 声明，execute() 在 warning 为 null 时移除该字段，两种取值都能过校验。
+        warning: { type: "string" },
         error: { type: "string" },
       },
     },
@@ -344,7 +349,16 @@ export function apply(ctx, config) {
             if (payload.min_score === undefined) payload.min_score = cfg.minScore;
           }
           try {
-            return await callCli(ctx, cfg, def.name, payload);
+            const result = await callCli(ctx, cfg, def.name, payload);
+            // 阶段42 的 warning 通常为 null：宿主 schema 不支持 type 数组，
+            // 且 additionalProperties:false 下 null 不能用 string 校验通过。
+            // 无告警时移除该字段，有告警时保留 string 值。
+            if (result && typeof result === "object" && result.warning === null) {
+              const copy = { ...result };
+              delete copy.warning;
+              return copy;
+            }
+            return result;
           } catch (error) {
             const stderr = error?.stderr ? " | stderr: " + String(error.stderr).slice(0, 800) : "";
             return { error: String(error?.message ?? error) + stderr };
