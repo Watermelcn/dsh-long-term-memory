@@ -1,20 +1,22 @@
 # @watermelcn/dsh-long-term-memory
 
-DSH host+client bundle：跨会话长期记忆（阶段 1–5、18 全部完成）。
-
-License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
+**Cross-session long-term memory for DeepSeek Harness — local bge-m3 ONNX embeddings + SQLite.
+No external memory service, no API key required.**
 
 把「用户偏好 / 约定 / 项目事实」这类跨会话事实沉淀到本地 SQLite，用本地 bge-m3
 的 ONNX 向量做语义去重与检索；agent 按需检索、用完回执，不把整个记忆库塞进上下文。
 可选自动回填：从 DSH 会话日志增量抽取长期事实（默认关闭）。
 
-**证据分级**：每条记忆首次写入为弱证据（weak，hits=0，15 天有效期）；被 `memory_search`
-召回且本轮回答实际引用/转述时通过 `memory_used` 回执，hits+1 并刷新有效期（15 天）；
-累计 3 次升级为强证据（strong，hits 保留累计值、不再衰减/删除，仅告警）。未召回则 hits
-逐次递减（3→2→1→0），hits=0 且过期时清理；strong 条目可手动设 TTL 后自然淘汰。
-no-op 的 TTL 不改存量；永久记忆上限默认 30（可在 30/50/100 中选），临近上限（剩 5 条）
-在详情页提醒手动清理，不自动删除。**注意**：功能有效性依赖 agent 知道去检索——请在
-DSH 详情页点「安装 / 更新规则」把使用规则写入 `~/.dsh/AGENTS.md`。
+## 快速开始（3 步）
+
+1. **安装 bundle**：DSH 插件页安装 `@watermelcn/dsh-long-term-memory`，或开发期
+   `plugin_manager install_bundle` 指向本目录。
+2. **装使用规则**（必做）：插件详情页点「安装 / 更新规则」，把 `memory_search` 引导写入
+   `~/.dsh/AGENTS.md`——不装规则，agent 不会主动检索，功能等于无效。
+3. **准备 embedding**：默认 ONNX 路线，从 [ModelScope BAAI/bge-m3](https://www.modelscope.cn/models/BAAI/bge-m3)
+   下载 ONNX 权重放到 `python/models/bge-m3/`（见下方「模型与 Embedding 后端」）。
+
+License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 
 ## GitHub 用户安装后：集成 AGENTS.md（必做）
 
@@ -164,6 +166,15 @@ Ollama 路线则完全不需要在仓库里放模型。
 | `apiKeyCred` | 空 | 仅 `custom`：`~/.dsh/.credentials.yaml` 中 key 的键名（与 `apiKeyEnv` 二选一） |
 | `llmExtractMaxTokens` | `2500` | 抽取输出预算（thinking 会占用，需留余量） |
 | `llmJudgeMaxTokens` | `64` | 判定输出预算（16 会被 thinking 吃光） |
+
+## 证据分级与生命周期（原理）
+
+每条记忆首次写入为弱证据（weak，hits=0，15 天有效期）；被 `memory_search` 召回且本轮
+回答实际引用/转述时通过 `memory_used` 回执，hits+1 并刷新有效期（15 天）；累计 3 次
+升级为强证据（strong，hits 保留累计值、不再衰减/删除，仅告警）。未召回则 hits 逐次
+递减（3→2→1→0），hits=0 且过期时清理；strong 条目可手动设 TTL 后自然淘汰。no-op 的
+TTL 不改存量；永久记忆上限默认 30（可在 30/50/100 中选），临近上限（剩 5 条）在详情页
+提醒手动清理，不自动删除。
 
 ## 隐私
 
