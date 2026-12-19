@@ -1,0 +1,69 @@
+// 阶段46：用最小 React mock 加载 client.js，验证管理后台区块渲染不抛异常。
+import { readFileSync } from 'node:fs'
+
+let registeredSlot = null
+
+const React = {
+  createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+  useCallback: (f) => f,
+  useState(initial) {
+    const value = typeof initial === 'function' ? initial() : initial
+    if (value && typeof value === 'object' && 'phase' in value) {
+      return [{ ...value, phase: 'ready', payload: {
+        ok: true, autoIngest: false, recent: [], count: 0, activeCount: 0,
+        provider: 'onnx', permanentCount: 0, permanentLimit: 30, hits: { adopted: 0, totalHits: 0 },
+      } }, () => {}]
+    }
+    return [value, () => {}]
+  },
+  useEffect() {},
+}
+
+const fakeCtx = {
+  effect(fn) { try { fn() } catch {} },
+  locale: { register() {}, bind() { return (k) => 'T:' + k } },
+  slots: {
+    inject(name, factory) { try { factory() } catch (e) { console.log('INJECT_ERR=' + String(e)) } },
+    register(spec, renderFn) { registeredSlot = { spec, render: renderFn }; return spec },
+  },
+}
+
+let inst = null
+globalThis.window = {
+  __ModuleLoader__: {
+    load(def) {
+      try { inst = def.factory((name) => (name === 'react' ? React : {})) }
+      catch (e) { console.log('FACTORY_ERR=' + String(e)) }
+    },
+  },
+}
+
+const clientSrc = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+try { eval(clientSrc) }
+catch (e) { console.log('EVAL_ERR=' + String(e)) }
+
+if (!inst || typeof inst.apply !== 'function') { console.log('NO_APPLY'); process.exit(2) }
+try { inst.apply(fakeCtx) } catch (e) { console.log('APPLY_ERR=' + String(e)) }
+
+if (!registeredSlot || typeof registeredSlot.render !== 'function') {
+  console.log('NO_SLOT=' + JSON.stringify(registeredSlot).slice(0, 200))
+  process.exit(3)
+}
+
+let ok = true
+try {
+  const wrapper = registeredSlot.render()
+  const ConfigPanel = wrapper && wrapper.type && typeof wrapper.type === 'function' ? wrapper.type : null
+  if (!ConfigPanel) { console.log('NO_CONFIG_PANEL=' + JSON.stringify(wrapper).slice(0, 150)); ok = false }
+  else {
+    const out = ConfigPanel(wrapper.props)
+    const str = JSON.stringify(out)
+    const hasManage = str.includes('manageTitle')
+    const hasModalCode = clientSrc.includes('deleteConfirmTitle')
+    console.log('SCENE_DEFAULT: ' + (hasManage ? 'PASS' : 'FAIL') + ' manageBlock=' + hasManage + ' modalCode=' + hasModalCode)
+    ok = ok && hasManage && hasModalCode
+  }
+} catch (e) { console.log('RENDER_ERR=' + String(e)); ok = false }
+
+console.log('CLIENT_RENDER_SUMMARY=' + (ok ? 'ALL_PASS' : 'SOME_FAIL'))
+process.exit(ok ? 0 : 1)

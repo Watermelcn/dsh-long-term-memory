@@ -1,0 +1,20 @@
+// 阶段46：串行跑所有关键回归。宿主 node ≥18（本机实测 v24.22.3）。
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { join, dirname } from 'node:path';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const tests = [
+  'test_checkpoint_logic.mjs',
+  'test_delete_guard.mjs',
+  'test_warning_schema.mjs',
+  'test_client_render.mjs',
+];
+let failed = 0;
+for (const t of tests) {
+  console.log('\n=== ' + t + ' ===');
+  const r = spawnSync(process.execPath, [join(here, t)], { stdio: 'inherit' });
+  if (r.status !== 0) { failed++; console.log('FAILED: ' + t); }
+}
+console.log('\n汇总: ' + (tests.length - failed) + '/' + tests.length + ' 通过');
+process.exit(failed ? 1 : 0);

@@ -10,6 +10,7 @@
 """
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -155,10 +156,21 @@ def cmd_search(store, args):
     }
 
 
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+
+
+def _checked_id(value):
+    """校验记忆 id：仅接受 8-128 位字母/数字/下划线/连字符。
+    与记忆管理后台删除路由同口径，挡住空值、超长串、路径穿越（/ \\ .）等脏输入。
+    不截断原值：超长串直接判非法，避免 200 位输入被截成 128 位后误判合法。"""
+    s = value.strip() if isinstance(value, str) else ""
+    return s if _ID_RE.fullmatch(s) else ""
+
+
 def cmd_update(store, args):
-    mid, content = _text(args.get("id"), 128), _text(args.get("content"))
+    mid, content = _checked_id(args.get("id")), _text(args.get("content"))
     if not mid or not content:
-        return {"ok": False, "error": "update 需要 id 与 content"}
+        return {"ok": False, "error": "update 需要合法 id 与 content"}
     return {"ok": store.update(mid, content)}
 
 
@@ -170,9 +182,10 @@ def cmd_memory_used(store, args):
     单纯 search 但不引用不调用本命令。
     """
     ids = args.get("ids") if isinstance(args.get("ids"), list) else []
-    ids = [_text(x, 128) for x in ids[:20] if x]
+    ids = [_checked_id(x) for x in ids[:20]]
+    ids = [x for x in ids if x]
     if not ids:
-        return {"ok": False, "error": "memory_used 需要 ids（本轮回答实际引用/转述了的记忆 id 数组）"}
+        return {"ok": False, "error": "memory_used 需要合法的 ids（本轮回答实际引用/转述了的记忆 id 数组）"}
     results = []
     for mid in ids:
         r = store.touch(mid)
@@ -186,9 +199,9 @@ def cmd_sweep(store, args):
 
 
 def cmd_delete(store, args):
-    mid = _text(args.get("id"), 128)
+    mid = _checked_id(args.get("id"))
     if not mid:
-        return {"ok": False, "error": "delete 需要 id"}
+        return {"ok": False, "error": "delete 需要合法 id"}
     return {"ok": store.delete(mid, args.get("reason") or "manual")}
 
 

@@ -22,6 +22,10 @@
     "icon.svg",
     "README.md"
   ],
+  "scripts": {
+    "test": "node tests/run-all.mjs",
+    "check-pii": "node tests/check-pii.mjs"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
