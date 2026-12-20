@@ -27,6 +27,9 @@ const ROUTE = "/plugins/long-term-memory/status";
 /** 阶段43：记忆管理后台（分页列表 / 二次确认删除）。 */
 const LIST_ROUTE = "/plugins/long-term-memory/list";
 const DELETE_ROUTE = "/plugins/long-term-memory/delete";
+/** 阶段47：快照回滚——列出可回滚快照 / 从快照恢复（管理后台入口）。 */
+const SNAPSHOTS_ROUTE = "/plugins/long-term-memory/snapshots";
+const RESTORE_ROUTE = "/plugins/long-term-memory/restore";
 /** Python 子进程回调宿主 LLM（workbuddy/hy4flash）的本地桥接路由。 */
 const LLM_ROUTE = "/plugins/long-term-memory/llm";
 /** 阶段16：每次加载生成随机 token，仅通过环境变量交给自己的 Python 子进程，
@@ -650,9 +653,71 @@ export function apply(ctx, config) {
           }
         },
       }, "long-term-memory: memory delete route");
+
+      // 阶段47：列出可回滚快照（只读 GET，不含 payload 大字段）。
+      ctx.webServer.register({
+        kind: "exact",
+        path: SNAPSHOTS_ROUTE,
+        handler: async (req, res) => {
+          try {
+            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (req.method !== "GET" && req.method !== "HEAD") {
+              res.statusCode = 405;
+              res.setHeader("allow", "GET");
+              res.end();
+              return;
+            }
+            const result = await callCli(ctx, cfg, "snapshots", {});
+            send(res, result);
+          } catch (error) {
+            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+          }
+        },
+      }, "long-term-memory: snapshots list route");
+
+      // 阶段47：从快照恢复——强制 confirm:true 兜底（前端另有二次确认弹窗）。
+      // 写路径最小化：只带 snapshot_id + confirm，不回传浏览器完整状态。
+      ctx.webServer.register({
+        kind: "exact",
+        path: RESTORE_ROUTE,
+        handler: async (req, res) => {
+          try {
+            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (req.method !== "POST") {
+              res.statusCode = 405;
+              res.setHeader("allow", "POST");
+              res.end();
+              return;
+            }
+            const chunks = [];
+            let size = 0;
+            for await (const chunk of req) {
+              size += chunk.length;
+              if (size > 4096) break;
+              chunks.push(chunk);
+            }
+            let body = {};
+            try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
+            catch { send(res, { ok: false, error: "BAD_JSON" }, 400); return; }
+            const sid = typeof body.snapshot_id === "string" ? body.snapshot_id.trim() : "";
+            if (!/^[A-Za-z0-9_-]{8,128}$/.test(sid)) {
+              send(res, { ok: false, error: "INVALID_SNAPSHOT_ID" }, 400);
+              return;
+            }
+            if (body.confirm !== true) {
+              send(res, { ok: false, error: "RESTORE_NEEDS_CONFIRM" }, 400);
+              return;
+            }
+            const result = await callCli(ctx, cfg, "restore", { snapshot_id: sid, confirm: true });
+            send(res, result);
+          } catch (error) {
+            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+          }
+        },
+      }, "long-term-memory: memory restore route");
     } catch (error) {
       warn("配置/管理路由注册失败：" + String(error?.message ?? error));
-      // 三条路由中任一注册失败都返回统一 disposer，避免泄漏。
+      // 任一路由注册失败都返回统一 disposer，避免泄漏。
       return () => {};
     }
     return () => {};

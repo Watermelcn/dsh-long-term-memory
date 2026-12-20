@@ -20,6 +20,8 @@ window.__ModuleLoader__.load({
     const ROUTE = '/plugins/long-term-memory/status'
     const LIST_ROUTE = '/plugins/long-term-memory/list'
     const DELETE_ROUTE = '/plugins/long-term-memory/delete'
+    const SNAPSHOTS_ROUTE = '/plugins/long-term-memory/snapshots'
+    const RESTORE_ROUTE = '/plugins/long-term-memory/restore'
 
     const DICT = {
       zh: {
@@ -58,6 +60,20 @@ window.__ModuleLoader__.load({
         permanentWarning: '永久记忆提醒',
         manageTitle: '记忆管理后台',
         manageHint: '按更新时间倒序列出活跃记忆；删除前会二次确认，删除会留快照可回滚。',
+        snapTitle: '快照回滚',
+        snapHint: '删除/合并/更新前会自动留快照；这里只显示最近 20 份。恢复会用快照内容覆盖当前记忆，该次变更新产生的记忆不会被自动删除，需手动清理。',
+        snapLoad: '加载快照',
+        snapLoading: '加载中…',
+        snapEmpty: '暂无快照',
+        snapRestore: '恢复',
+        snapItem: '{reason} · {n} 条 · {time}',
+        snapConfirmTitle: '确认从这份快照恢复？',
+        snapConfirmHint: '快照里的每条记忆会覆盖回当前库（已删除的恢复、被改的还原）。恢复不会自动删除该次变更新增的记忆，请在上方列表手动清理。',
+        snapConfirm: '确认恢复',
+        snapCancel: '取消',
+        snapRestoring: '恢复中…',
+        snapDone: '已恢复',
+        snapFailed: '恢复失败',
         manageLoad: '加载列表',
         manageLoading: '加载中…',
         manageEmpty: '暂无活跃记忆',
@@ -114,6 +130,20 @@ window.__ModuleLoader__.load({
         permanentWarning: 'Permanent memory warning',
         manageTitle: 'Memory manager',
         manageHint: 'Active memories, newest first. Deletion asks for confirmation and writes a rollback snapshot.',
+        snapTitle: 'Snapshot rollback',
+        snapHint: 'Snapshots are written before delete/merge/update; only the latest 20 are shown. Restoring overwrites current memories with the snapshot — memories created by the original change are NOT removed automatically and must be cleaned up manually.',
+        snapLoad: 'Load snapshots',
+        snapLoading: 'Loading…',
+        snapEmpty: 'No snapshots',
+        snapRestore: 'Restore',
+        snapItem: '{reason} · {n} item(s) · {time}',
+        snapConfirmTitle: 'Restore from this snapshot?',
+        snapConfirmHint: 'Each memory in the snapshot will be written back (deleted ones restored, changed ones reverted). Memories created by the original change are NOT removed automatically — clean them up manually in the list above.',
+        snapConfirm: 'Confirm restore',
+        snapCancel: 'Cancel',
+        snapRestoring: 'Restoring…',
+        snapDone: 'Restored',
+        snapFailed: 'Restore failed',
         manageLoad: 'Load list',
         manageLoading: 'Loading…',
         manageEmpty: 'No active memories',
@@ -264,6 +294,43 @@ window.__ModuleLoader__.load({
             }
           })
           .catch((error) => setState((s) => ({ ...s, deleting: false, deleteError: String(error) })))
+      }
+
+      // 阶段47：快照回滚——列出快照 + 二次确认恢复。
+      const loadSnapshots = React.useCallback(() => {
+        setState((s) => ({ ...s, snapLoading: true }))
+        fetch(SNAPSHOTS_ROUTE, { headers: { accept: 'application/json' }, cache: 'no-store' })
+          .then((r) => r.json())
+          .then((data) => setState((s) => ({ ...s, snapLoading: false, snapData: data })))
+          .catch((error) => setState((s) => ({ ...s, snapLoading: false, snapData: { ok: false, error: String(error) } })))
+      }, [])
+
+      const askRestore = (snap) => setState((s) => ({ ...s, restoreTarget: snap, restoreDone: false, restoreError: null }))
+      const cancelRestore = () => setState((s) => ({ ...s, restoreTarget: null, restoring: false }))
+
+      // 只带 snapshot_id + confirm:true（写路径最小化），后端有独立校验。
+      const doRestore = () => {
+        const target = state.restoreTarget
+        if (!target) return
+        setState((s) => ({ ...s, restoring: true }))
+        fetch(RESTORE_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ snapshot_id: target.id, confirm: true }),
+        })
+          .then((r) => r.json())
+          .then((result) => {
+            if (result.ok) {
+              setState((s) => ({ ...s, restoring: false, restoreTarget: null, restoreDone: true }))
+              loadList(state.manageFilter, state.manageOffset)
+              loadSnapshots()
+              load()
+              setTimeout(() => setState((s) => ({ ...s, restoreDone: false })), 2000)
+            } else {
+              setState((s) => ({ ...s, restoring: false, restoreError: result.error || t('snapFailed') }))
+            }
+          })
+          .catch((error) => setState((s) => ({ ...s, restoring: false, restoreError: String(error) })))
       }
 
       const payload = state.payload
@@ -418,6 +485,49 @@ window.__ModuleLoader__.load({
                   }, t('manageNext'))))
             : null),
 
+      // 阶段47：快照回滚区（含加载按钮 + 快照列表 + 恢复入口）。
+      h('div', {
+        style: {
+          marginTop: '12px', border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.18)'),
+          borderRadius: '10px', padding: '12px 14px',
+          background: token('bg-elevated', 'transparent'),
+        },
+      },
+        h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, t('snapTitle')),
+        h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit'), marginBottom: '10px' } }, t('snapHint')),
+        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap' } },
+          h('button', { type: 'button', onClick: loadSnapshots, style: btnStyle() }, t('snapLoad')),
+          state.restoreDone ? h('span', { style: { ...HINT, color: token('text-success', '#3FA46A') } }, t('snapDone')) : null,
+          state.restoreError ? h('span', { style: { ...HINT, color: token('text-danger', '#CE5A5A') } }, state.restoreError) : null),
+        state.snapLoading
+          ? h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('snapLoading'))
+          : (state.snapData && Array.isArray(state.snapData.snapshots))
+            ? (state.snapData.snapshots.length === 0
+              ? h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('snapEmpty'))
+              : h('ul', {
+                  style: {
+                    margin: '0', padding: '0', listStyle: 'none',
+                    display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '220px', overflowY: 'auto',
+                  },
+                }, state.snapData.snapshots.map((snap) =>
+                  h('li', {
+                    key: snap.id,
+                    style: {
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
+                      border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.18)'),
+                      borderRadius: '6px', padding: '6px 8px',
+                    },
+                  },
+                    h('div', { style: { flex: '1 1 auto', minWidth: 0, ...HINT, color: token('text-secondary', 'inherit'), wordBreak: 'break-word' } },
+                      t('snapItem').replace('{reason}', String(snap.reason || ''))
+                        .replace('{n}', String(snap.count ?? 0))
+                        .replace('{time}', clock(snap.created_at))),
+                    h('button', {
+                      type: 'button', onClick: () => askRestore(snap),
+                      style: { ...btnStyle(), flex: '0 0 auto' },
+                    }, t('snapRestore'))))))
+            : null),
+
       // 最近事实
       h('div', null,
         h('div', { style: { fontSize: '12px', fontWeight: '600', marginBottom: '6px' } }, t('recent')),
@@ -465,6 +575,41 @@ window.__ModuleLoader__.load({
             }, state.deleting ? t('deleteDeleting') : t('deleteConfirm')))))
       : null
       )
+
+      // 阶段47：恢复二次确认弹窗——显示快照原因/条数，点「确认恢复」才真正调用恢复路由。
+      state.restoreTarget ? h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 9999,
+          background: 'rgba(0,0,0,0.45)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px',
+        },
+        onClick: cancelRestore,
+      },
+        h('div', {
+          style: {
+            maxWidth: '520px', width: '100%', borderRadius: '12px', padding: '18px 20px',
+            background: token('bg-elevated', 'var(--dsw-bg-elevated, #fff)'),
+            boxShadow: '0 12px 40px rgba(0,0,0,0.35)',
+            color: token('text-primary', 'inherit'),
+          },
+          onClick: (e) => e.stopPropagation(),
+        },
+          h('div', { style: { fontSize: '15px', fontWeight: '700', marginBottom: '8px' } }, t('snapConfirmTitle')),
+          h('div', {
+            style: {
+              ...HINT, color: token('text-secondary', 'inherit'), marginBottom: '10px',
+              padding: '8px 10px', borderRadius: '6px',
+              background: 'rgba(127,127,127,0.10)', wordBreak: 'break-word',
+            },
+          }, String(state.restoreTarget.reason || '') + ' · ' + String(state.restoreTarget.count ?? 0) + ' · ' + clock(state.restoreTarget.created_at)),
+          h('div', { style: { ...HINT, color: token('text-danger', '#CE5A5A'), marginBottom: '14px' } }, t('snapConfirmHint')),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px' } },
+            h('button', { type: 'button', onClick: cancelRestore, disabled: Boolean(state.restoring), style: btnStyle() }, t('snapCancel')),
+            h('button', {
+              type: 'button', onClick: doRestore, disabled: Boolean(state.restoring),
+              style: { ...btnStyle(), border: '1px solid ' + token('accent', '#4C7DF0'), color: token('accent', '#4C7DF0') },
+            }, state.restoring ? t('snapRestoring') : t('snapConfirm')))))
+      : null
     }
 
     function btnStyle() {

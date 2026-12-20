@@ -3,7 +3,7 @@
 每次调用一个进程：stdin 读一行 JSON 参数，stdout 输出一行 JSON 结果。
 存储逻辑在插件本目录 memory_store.py（优先加载）；仅当本目录缺失时回退开发期 mem0-poc 副本。
 
-命令：add / search / memory_used / sweep / update / delete / list / ingest / recheck / status / rules_check / rules_install
+命令：add / search / memory_used / sweep / update / delete / restore / snapshots / list / ingest / recheck / status / rules_check / rules_install
 环境变量：MEMORY_DB_PATH（默认 ~/.dsh/long-term-memory/memories.sqlite）
           MEMORY_PROVIDER（默认 onnx）
           MEMORY_MIN_SCORE（默认 0.55）
@@ -205,6 +205,26 @@ def cmd_delete(store, args):
     return {"ok": store.delete(mid, args.get("reason") or "manual")}
 
 
+def cmd_restore(store, args):
+    """阶段47：从快照恢复记忆（管理后台「快照回滚」入口）。
+
+    强制 confirm:true——防止误触把旧状态盖回来；恢复语义见
+    memory_store.restore() 的 docstring（INSERT OR REPLACE 覆盖整行）。
+    """
+    sid = args.get("snapshot_id")
+    if not isinstance(sid, str) or not sid.strip():
+        return {"ok": False, "error": "restore 需要 snapshot_id"}
+    if args.get("confirm") is not True:
+        return {"ok": False, "error": "RESTORE_NEEDS_CONFIRM"}
+    return store.restore(sid.strip(), confirm=True)
+
+
+def cmd_snapshots(store, args):
+    """阶段47：列出可回滚快照（不含 payload 大字段）。"""
+    limit = args.get("limit") or 30
+    return {"ok": True, "snapshots": store.list_snapshots(limit=int(limit))}
+
+
 def cmd_list(store, args):
     """阶段43：分页列出活跃记忆，供详情页「记忆管理后台」手动清理。
 
@@ -323,49 +343,56 @@ def cmd_recheck(store, args):
 
     changed = []
     if not dry_run:
-        consumed = set()
-        for c in candidates:
-            if c["verdict"] not in ("same", "merge"):
-                continue
-            a, b = c["a"], c["b"]
-            if a in consumed or b in consumed:
-                continue  # 一条已参与融合/去重，避免链式重复合并
-            older, newer = sorted((a, b), key=lambda mid: by_time[mid])
-            old_row = store.conn.execute(
-                "SELECT * FROM memories WHERE id=?", (older,)
-            ).fetchone()
-            new_row = store.conn.execute(
-                "SELECT * FROM memories WHERE id=?", (newer,)
-            ).fetchone()
-            if not old_row or not new_row or old_row["superseded_by"] is not None or new_row["superseded_by"] is not None:
-                continue
-            if c["verdict"] == "merge" and store.merger:
-                merged = str(store.merger(new_row["content"], old_row["content"]) or "").strip()
-                if merged and merged not in (new_row["content"], old_row["content"]):
-                    store._snapshot("recheck-merge", [old_row, new_row])
-                    now = int(time.time())
-                    vec = store.backend.embed([merged])[0]
-                    # 旧的标记被新 id 取代；新的改内容+向量；两者都不再 active 之外留一条
-                    store.conn.execute(
-                        "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
-                        (newer, now, older),
-                    )
-                    store.conn.execute(
-                        "UPDATE memories SET content=?, embedding=?, updated_at=? WHERE id=?",
-                        (merged, vec.astype("float32").tobytes(), now, newer),
-                    )
-                    changed.append({"old": older, "new": newer, "action": "merged", "sim": c["sim"], "tier": c["tier"]})
-                    consumed.update((a, b))
+        # 阶段47：写阶段（复核 old_row/new_row → 快照 → 合并/去重 → 提交）
+        # 全程持写锁，避免与 autoIngest / sweep 并发时互相覆盖；异常回滚。
+        store.conn.execute("BEGIN IMMEDIATE")
+        try:
+            consumed = set()
+            for c in candidates:
+                if c["verdict"] not in ("same", "merge"):
                     continue
-            # verdict=same（或 merge 失败）→ 旧条标记 superseded_by
-            store._snapshot("recheck-dedup", [old_row])
-            store.conn.execute(
-                "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
-                (newer, int(time.time()), older),
-            )
-            changed.append({"old": older, "new": newer, "action": "dedup", "sim": c["sim"], "tier": c["tier"]})
-            consumed.update((a, b))
-        store.conn.commit()
+                a, b = c["a"], c["b"]
+                if a in consumed or b in consumed:
+                    continue  # 一条已参与融合/去重，避免链式重复合并
+                older, newer = sorted((a, b), key=lambda mid: by_time[mid])
+                old_row = store.conn.execute(
+                    "SELECT * FROM memories WHERE id=?", (older,)
+                ).fetchone()
+                new_row = store.conn.execute(
+                    "SELECT * FROM memories WHERE id=?", (newer,)
+                ).fetchone()
+                if not old_row or not new_row or old_row["superseded_by"] is not None or new_row["superseded_by"] is not None:
+                    continue
+                if c["verdict"] == "merge" and store.merger:
+                    merged = str(store.merger(new_row["content"], old_row["content"]) or "").strip()
+                    if merged and merged not in (new_row["content"], old_row["content"]):
+                        store._snapshot("recheck-merge", [old_row, new_row])
+                        now = int(time.time())
+                        vec = store.backend.embed([merged])[0]
+                        # 旧的标记被新 id 取代；新的改内容+向量；两者都不再 active 之外留一条
+                        store.conn.execute(
+                            "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                            (newer, now, older),
+                        )
+                        store.conn.execute(
+                            "UPDATE memories SET content=?, embedding=?, updated_at=? WHERE id=?",
+                            (merged, vec.astype("float32").tobytes(), now, newer),
+                        )
+                        changed.append({"old": older, "new": newer, "action": "merged", "sim": c["sim"], "tier": c["tier"]})
+                        consumed.update((a, b))
+                        continue
+                # verdict=same（或 merge 失败）→ 旧条标记 superseded_by
+                store._snapshot("recheck-dedup", [old_row])
+                store.conn.execute(
+                    "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                    (newer, int(time.time()), older),
+                )
+                changed.append({"old": older, "new": newer, "action": "dedup", "sim": c["sim"], "tier": c["tier"]})
+                consumed.update((a, b))
+            store.conn.commit()
+        except Exception:
+            store.conn.rollback()
+            raise
     return {
         "ok": True,
         "scanned": len(rows),
@@ -475,6 +502,8 @@ COMMANDS = {
     "search": cmd_search,
     "update": cmd_update,
     "delete": cmd_delete,
+    "restore": cmd_restore,
+    "snapshots": cmd_snapshots,
     "ingest": cmd_ingest,
     "recheck": cmd_recheck,
     "memory_used": cmd_memory_used,
@@ -502,7 +531,7 @@ def main():
         fn = COMMANDS.get(command)
         if not fn:
             raise ValueError("未知命令：" + command + "（可选 " + "/".join(COMMANDS) + "）")
-        no_embedding = command in ("status", "list", "delete", "recheck", "memory_used", "sweep", "rules_check", "rules_install")
+        no_embedding = command in ("status", "list", "delete", "restore", "snapshots", "recheck", "memory_used", "sweep", "rules_check", "rules_install")
         store = build_store(need_embedding=not no_embedding)
         try:
             result = fn(store, args)

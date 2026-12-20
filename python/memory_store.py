@@ -6,8 +6,10 @@
 设计依据：DSH-长期记忆-Mem0自研方案设计.md 第 3/4/5 节。
 PoC 不接 DSH，纯 Python 可独立运行与验收。
 """
+import ast
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -163,6 +165,9 @@ class MemoryStore:
         self.snapshot_count = snapshot_count
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
+        # 阶段47：并发原子性——多进程（autoIngest / sweep / 手动删改）抢同一 SQLite 时，
+        # 写锁等待 5s 再报 SQLITE_BUSY，避免清理类操作直接崩掉。
+        self.conn.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
     # ---- schema ----------------------------------------------------------
@@ -255,7 +260,11 @@ class MemoryStore:
         return uuid.uuid4().hex[:12]
 
     def _snapshot(self, reason: str, rows):
-        """变更前写快照（保留最近 N 份），供误合并/误删回滚。"""
+        """变更前写快照（保留最近 N 份），供误合并/误删回滚。
+
+        阶段47：写入后立即裁剪到最近 snapshot_count 份——快照本身也是实体，
+        不能只写不删，否则数据库随每次删改无限膨胀。
+        """
         payload = json.dumps(
             [dict(r) for r in rows], ensure_ascii=False, default=str
         )
@@ -263,6 +272,110 @@ class MemoryStore:
             "INSERT INTO snapshots(id, created_at, reason, payload) VALUES (?,?,?,?)",
             (self._new_id(), int(time.time()), reason, payload),
         )
+        self.conn.execute(
+            "DELETE FROM snapshots WHERE id NOT IN "
+            "(SELECT id FROM snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+            (self.snapshot_count,),
+        )
+
+    def restore(self, snapshot_id: str, confirm: bool = False) -> dict:
+        """阶段47：从快照恢复记忆（管理后台「快照回滚」入口的后端）。
+
+        语义逐字说明：把快照 payload 里的每一行按 INSERT OR REPLACE 覆盖回
+        memories 表——已删除的恢复新增，被 superseded/改内容的恢复原状态。
+        该次变更新产生的记忆不在快照里，不会自动删除，需手动清理。
+        必须 confirm=True：防止误触把旧状态盖回来。
+        """
+        if not confirm:
+            return {"ok": False, "error": "RESTORE_NEEDS_CONFIRM"}
+        if not re.fullmatch(r"[A-Fa-f0-9_-]{8,128}", snapshot_id or ""):
+            return {"ok": False, "error": "INVALID_SNAPSHOT_ID"}
+        # 清理/回滚类操作：BEGIN IMMEDIATE 拿到写锁，read-compute-write 同一把锁内完成。
+        # 快照读取也放进锁内，避免并发裁剪把刚读的快照删掉造成陈旧回滚。
+        self.conn.execute("BEGIN IMMEDIATE")
+        restored, skipped = [], []
+        try:
+            row = self.conn.execute(
+                "SELECT id, reason, payload FROM snapshots WHERE id=?", (snapshot_id,)
+            ).fetchone()
+            if not row:
+                self.conn.rollback()
+                return {"ok": False, "error": "SNAPSHOT_NOT_FOUND"}
+            try:
+                items = json.loads(row["payload"])
+            except (ValueError, TypeError):
+                self.conn.rollback()
+                return {"ok": False, "error": "BAD_SNAPSHOT_PAYLOAD"}
+            if not isinstance(items, list) or not items:
+                self.conn.rollback()
+                return {"ok": False, "error": "EMPTY_SNAPSHOT"}
+            for item in items:
+                if not isinstance(item, dict):
+                    skipped.append({"id": None, "reason": "bad-row"})
+                    continue
+                mid = item.get("id")
+                if not isinstance(mid, str) or not re.fullmatch(r"[A-Fa-f0-9_-]{8,128}", mid):
+                    skipped.append({"id": mid, "reason": "bad-id"})
+                    continue
+                emb = item.get("embedding")
+                # 快照用 default=str 序列化，bytes 落成 "b'\\x..'" 文本，需还原。
+                if isinstance(emb, str):
+                    try:
+                        emb = ast.literal_eval(emb)
+                    except (ValueError, SyntaxError):
+                        emb = None
+                if not isinstance(emb, (bytes, bytearray)):
+                    skipped.append({"id": mid, "reason": "bad-embedding"})
+                    continue
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO memories("
+                    "id, content, embedding, kind, scope_user_id, scope_agent_id, "
+                    "scope_run_id, created_at, updated_at, last_accessed, "
+                    "superseded_by, metadata, evidence, hits, expires_at, "
+                    "source_session, last_used_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        mid, item.get("content") or "", bytes(emb),
+                        item.get("kind") or "profile_fact",
+                        item.get("scope_user_id"), item.get("scope_agent_id"),
+                        item.get("scope_run_id"),
+                        item.get("created_at") or int(time.time()),
+                        item.get("updated_at") or int(time.time()),
+                        item.get("last_accessed"), item.get("superseded_by"),
+                        item.get("metadata"), item.get("evidence") or "weak",
+                        item.get("hits") or 0, item.get("expires_at"),
+                        item.get("source_session"), item.get("last_used_at"),
+                    ),
+                )
+                restored.append(mid)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return {
+            "ok": True, "restored": restored, "restored_count": len(restored),
+            "skipped": skipped, "reason": row["reason"],
+        }
+
+    def list_snapshots(self, limit: int = 30) -> list[dict]:
+        """阶段47：列出可回滚快照（不含 payload，避免大字段下发）。"""
+        rows = self.conn.execute(
+            "SELECT id, created_at, reason, length(payload) AS bytes, payload "
+            "FROM snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (max(1, min(100, limit)),),
+        ).fetchall()
+        out = []
+        for r in rows:
+            item = dict(r)
+            # payload 已用于计数，但不能下发（大字段），从返回字典剔除。
+            item.pop("payload", None)
+            # 快照条数 = payload JSON 数组长度（真实值，给前端展示）。
+            try:
+                item["count"] = len(json.loads(r["payload"]))
+            except (ValueError, TypeError):
+                item["count"] = 0
+            out.append(item)
+        return out
 
     def _nearest(
         self, query_vec: np.ndarray, user_id, agent_id, run_id, top_k: int = 3
@@ -538,34 +651,41 @@ class MemoryStore:
         """
         if now is None:
             now = int(time.time())
-        expired = self.conn.execute(
-    "SELECT id, evidence, hits FROM memories WHERE expires_at IS NOT NULL "
-    "AND expires_at<=? AND superseded_by IS NULL",
-            (now,),
-        ).fetchall()
-        decayed, removed = [], []
-        for r in expired:
-            hits = (r["hits"] or 0) - 1
-            if hits <= 0:
-                # hits 1→0：直接删除（与 2→1、3→2 的等待期不同）
-                self._delete_with_snapshot(r["id"], "hits-zero")
-                removed.append(r["id"])
-            else:
-                ttl = STALE_TTL_SECONDS if r["evidence"] == "strong" else EVIDENCE_TTL_SECONDS
-                self.conn.execute(
-                    "UPDATE memories SET hits=?, expires_at=?, updated_at=? WHERE id=?",
-                    (hits, now + ttl, now, r["id"]),
-                )
-                decayed.append({"id": r["id"], "hits": hits, "evidence": r["evidence"]})
+        # 阶段47：read-compute-write（SELECT 过期 → 逐个删/衰减 → 计数）全程持写锁，
+        # 避免与 autoIngest / 手动删改并发时互相覆盖；异常回滚。
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            expired = self.conn.execute(
+                "SELECT id, evidence, hits FROM memories WHERE expires_at IS NOT NULL "
+                "AND expires_at<=? AND superseded_by IS NULL",
+                (now,),
+            ).fetchall()
+            decayed, removed = [], []
+            for r in expired:
+                hits = (r["hits"] or 0) - 1
+                if hits <= 0:
+                    # hits 1→0：直接删除（与 2→1、3→2 的等待期不同）
+                    self._delete_with_snapshot(r["id"], "hits-zero")
+                    removed.append(r["id"])
+                else:
+                    ttl = STALE_TTL_SECONDS if r["evidence"] == "strong" else EVIDENCE_TTL_SECONDS
+                    self.conn.execute(
+                        "UPDATE memories SET hits=?, expires_at=?, updated_at=? WHERE id=?",
+                        (hits, now + ttl, now, r["id"]),
+                    )
+                    decayed.append({"id": r["id"], "hits": hits, "evidence": r["evidence"]})
 
-        total = self.conn.execute(
-            "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL"
-        ).fetchone()[0]
-        warnings = []
-        total_warning = self.permanent_warning()
-        if total_warning:
-            warnings.append(total_warning)
-        self.conn.commit()
+            total = self.conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL"
+            ).fetchone()[0]
+            warnings = []
+            total_warning = self.permanent_warning()
+            if total_warning:
+                warnings.append(total_warning)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
         return {
             "removed": removed, "removed_count": len(removed),
             "decayed": decayed, "decayed_count": len(decayed),
@@ -619,13 +739,20 @@ class MemoryStore:
 
     # ---- 维护 ------------------------------------------------------------
     def delete(self, mid: str, reason: str = "manual") -> bool:
-        row = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
-        if not row:
-            return False
-        self._snapshot(reason, [row])
-        self.conn.execute("DELETE FROM memories WHERE id=?", (mid,))
-        self.conn.commit()
-        return True
+        # 阶段47：快照 + 删除同一把写锁，避免并发下丢了快照或重复删。
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+            if not row:
+                self.conn.rollback()
+                return False
+            self._snapshot(reason, [row])
+            self.conn.execute("DELETE FROM memories WHERE id=?", (mid,))
+            self.conn.commit()
+            return True
+        except Exception:
+            self.conn.rollback()
+            raise
 
     def update(self, mid: str, content: str) -> bool:
         row = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
