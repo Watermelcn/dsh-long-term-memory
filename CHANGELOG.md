@@ -2,6 +2,24 @@
 
 本文件由 standard-version 自动生成，请勿手工编辑。
 
+### [0.2.3](https://github.com/Watermelcn/dsh-long-term-memory/compare/v0.2.2...v0.2.3) (2026-12-20)
+
+
+### 📝 文档
+
+* improve GitHub discoverability with metadata and README intro ([8873c40](https://github.com/Watermelcn/dsh-long-term-memory/commit/8873c4023aa0167e34f6d7432b5b7bc99ea6dd1d))
+
+
+### 🐛 修复
+
+* memory_add output schema 补 warning 字段声明并剥离 null ([be8e762](https://github.com/Watermelcn/dsh-long-term-memory/commit/be8e762e791f7af767a3733f03a9e8e715bf5cd8))
+* 补齐提交前门禁与 id 格式校验，消除合规检查暴露的三处缺口 ([ae49acb](https://github.com/Watermelcn/dsh-long-term-memory/commit/ae49acbb8c8b60fe463c13b866e7330eaf3dcb7f))
+
+
+### ✨ 新功能
+
+* 阶段47 补齐快照回滚入口与并发安全 ([6e5c4f3](https://github.com/Watermelcn/dsh-long-term-memory/commit/6e5c4f30f56e452fee1c5dc4d6532180f9e4c976))
+
 ### [0.2.2](https://github.com/Watermelcn/dsh-long-term-memory/compare/v0.2.1...v0.2.2) (2026-12-09)
 
 
