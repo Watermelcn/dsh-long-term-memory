@@ -7,10 +7,11 @@
 整个记忆库塞进上下文。使用规则由详情页「安装 / 更新规则」写入 `~/.dsh/AGENTS.md`，
 agent 才会主动检索（否则功能等于无效）。
 
-**证据分级（双向 hits）**：首次写入 weak（hits=0，15 天 TTL）；被召回且回答实际
-引用/转述时用 `memory_used` 回执，hits+1（0→1→2→3）并刷新 TTL；TTL 到期未被召回
-hits-1（3→2→1→0），降到 0 直接快照删除。hits=3 升 strong（永久，无 TTL）；过时
-strong 可手动设 60 天 TTL 淘汰。永久记忆上限默认 30（30/50/100 可配），剩 5 条时
+**证据分级（双向 hits）**：普通写入为 weak（hits=0，15 天 TTL）；`memory_add(explicit:true)`
+直接写永久 strong。被召回且回答实际引用/转述时用 `memory_used` 回执，hits+1（0→1→2→3）
+并刷新 TTL；TTL 到期未被召回 hits-1（3→2→1→0），降到 0 直接快照删除。hits=3 升永久
+strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 带 60 天 TTL，仍按同样
+规则衰减，当前无公开的手动设 TTL 接口。永久记忆上限默认 30（30/50/100 可配），剩 5 条时
 详情页提醒手动清理，新写入超限则降级为 60 天 TTL strong 并告警，不自动删除旧记忆。
 存量 TTL 不改。
 
@@ -39,7 +40,7 @@ strong 可手动设 60 天 TTL 淘汰。永久记忆上限默认 30（30/50/100 
 - 核心引擎 `python/memory_store.py` 已随本仓库自包含（SQLite + embedding + 去重 + 快照），
   插件只做 CLI 包装与 DSH 注册。
 
-## 自动回填（阶段3）
+## 自动回填
 
 详情页开关打开后，调度器从 DSH 会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`）
 增量抽取长期事实：watermark 用日志行全局递增 seq，存在 `checkpoint_state.json`，
@@ -54,8 +55,8 @@ strong 可手动设 60 天 TTL 淘汰。永久记忆上限默认 30（30/50/100 
   覆盖回整行。恢复语义=`INSERT OR REPLACE`：已删的恢复、被改的还原；**该次变更新增的
   记忆不在快照里，不会自动删除，需在管理后台手动清理**。写路径只带 `snapshot_id`
   + `confirm:true`，route 独立校验 ID 格式（与删除同口径）与二次确认，非法输入 400 拒绝。
-- 开关默认 `false`；开启后「抽取事实/模糊判定」会调用 LLM（默认走 DSH 的
-  workbuddy 桥接，也可配自带 API key），产生费用。
+- 开关默认 `false`；开启后「抽取事实/模糊判定」会调用 LLM（默认走 DSH 宿主桥接，
+  也可配自带 API key），产生费用。
 
 ## 配置（bundle config）
 
@@ -73,12 +74,15 @@ strong 可手动设 60 天 TTL 淘汰。永久记忆上限默认 30（30/50/100 
 | `modelPath` | 自动探测 | bge-m3 ONNX 模型目录 |
 | `checkpointBatchSize` / `maxSessionsPerRun` | `40` / `3` | 每轮抽取成本上限 |
 | `checkpointIntervalMinutes` / `checkpointDebounceSeconds` | `30` / `20` | 定时兜底 / 触发合并延迟 |
-| `llmBackend` / `llmModel` | `host` / `hy4flash` | `host`=workbuddy 桥接（无需 key）；`custom`=自带服务 |
+| `llmBackend` / `llmModel` | `host` / `hy4flash` | `host`=宿主桥接（无需 key）；`custom`=自带服务 |
 | `llmBaseUrl` / `llmApiFormat` | 空 / `openai` | 仅 custom：基址与格式（`openai` / `anthropic`） |
 | `apiKeyEnv` / `apiKeyCred` | 空 | 仅 custom：key 的环境变量名或凭据文件键名（不写 key 本体） |
+| `similarThreshold` / `fuzzyLow` | `0.85` / `0.75` | 去重分档：`>0.85` 判重复；`[0.75,0.85]` 调 LLM 判定；`<0.75` 新增 |
+| `llmMergeMaxTokens` | `600` | 融合输出预算 |
 
 ## 隐私
 
-embedding 走本机（ONNX 模型或本地 Ollama），数据库落本机磁盘。不开启自动回填时 Python CLI 不联网。
-开启自动回填后，仅抽取/判定两步调用 LLM：默认走 DSH 的 workbuddy 桥接（有随机 token 鉴权），
+embedding 走本机（ONNX 模型或本地 Ollama），数据库落本机磁盘。不开启自动回填时常规 CLI
+命令不联网；但 `memory_add` 落入 `[fuzzyLow, similarThreshold]` 模糊区时仍会调用 LLM 判定。
+开启自动回填后，抽取/判定两步调用 LLM：默认走 DSH 宿主桥接（有随机 token 鉴权），
 或配自带 API key（`custom`，只写引用名现场读取），发送近期会话文本片段。

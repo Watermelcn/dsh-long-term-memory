@@ -200,7 +200,7 @@ window.__ModuleLoader__.load({
       h('div', { style: { fontSize: '15px', fontWeight: '600', color: token('text-primary', 'inherit') } }, props.value))
     }
 
-    // 阶段49：统一 JSON 响应校验，避免把 HTML 错误页当 JSON 解析导致误导性提示。
+    // 统一 JSON 响应校验，避免把 HTML 错误页当 JSON 解析导致误导性提示。
     const requestJson = async (url, options) => {
       const r = await fetch(url, options)
       const ct = r.headers?.get?.("content-type") || ""
@@ -262,7 +262,7 @@ window.__ModuleLoader__.load({
           .catch((error) => setState((s) => ({ ...s, rulesSaving: false, saveError: String(error) })))
       }
 
-      // 阶段43：记忆管理后台——分页列表 + 二次确认删除。
+      // 记忆管理后台——分页列表 + 二次确认删除。
       const PAGE_SIZE = 20
       const loadList = React.useCallback((filter, offset) => {
         const f = filter || state.manageFilter || 'all'
@@ -301,7 +301,7 @@ window.__ModuleLoader__.load({
           .catch((error) => setState((s) => ({ ...s, deleting: false, deleteError: String(error) })))
       }
 
-      // 阶段47：快照回滚——列出快照 + 二次确认恢复。
+      // 快照回滚——列出快照 + 二次确认恢复。
       const loadSnapshots = React.useCallback(() => {
         setState((s) => ({ ...s, snapLoading: true }))
         requestJson(SNAPSHOTS_ROUTE, { headers: { accept: 'application/json' }, cache: 'no-store' })
@@ -418,7 +418,7 @@ window.__ModuleLoader__.load({
           style: { ...btnStyle(), flex: '0 0 auto' },
         }, state.rulesSaving ? t('rulesSaving') : t('rulesInstall'))),
 
-      // 阶段43：记忆管理后台（列表 + 二次确认删除）
+      // 记忆管理后台（列表 + 二次确认删除）
       h('div', {
         style: {
           border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.22)'),
@@ -488,7 +488,7 @@ window.__ModuleLoader__.load({
                   }, t('manageNext'))))
             : null),
 
-      // 阶段47：快照回滚区（含加载按钮 + 快照列表 + 恢复入口）。
+      // 快照回滚区（含加载按钮 + 快照列表 + 恢复入口）。
       h('div', {
         style: {
           marginTop: '12px', border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.18)'),
@@ -579,7 +579,7 @@ window.__ModuleLoader__.load({
       : null
       )
 
-      // 阶段47：恢复二次确认弹窗——显示快照原因/条数，点「确认恢复」才真正调用恢复路由。
+      // 恢复二次确认弹窗——显示快照原因/条数，点「确认恢复」才真正调用恢复路由。
       state.restoreTarget ? h('div', {
         style: {
           position: 'fixed', inset: 0, zIndex: 9999,

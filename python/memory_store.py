@@ -1,10 +1,9 @@
-"""阶段 1 PoC：本地长期记忆库。
+"""本地长期记忆库。
 
 组成：SQLite 存储 + bge-m3 embedding（onnx / ollama 可切换）+ numpy 暴力检索
-      + 写入时去重分档（>0.95 / 0.85~0.95 模糊地带 / <0.85）。
+       + 写入时去重分档（>0.95 / 0.85~0.95 模糊地带 / <0.85）。
 
-设计依据：DSH-长期记忆-Mem0自研方案设计.md 第 3/4/5 节。
-PoC 不接 DSH，纯 Python 可独立运行与验收。
+纯 Python 可独立运行与验收。
 """
 import ast
 import json
@@ -28,7 +27,7 @@ MODEL_DIR = Path(os.environ.get("MEMORY_MODEL_DIR", str(ROOT / "models" / "bge-m
 MAX_LEN = 512
 DIM = 1024
 
-# 阶段42 双向 hits 衰减模型（用户 m03156/m03162 拍板）：
+# 双向 hits 衰减模型：
 # - 召回（memory_used 回执 / 再次提及）hits+1：0→1→2→3；
 # - TTL 到期未召回 hits-1：3→2→1→0；**hits 从 1 降到 0 直接快照删除**，无等待期。
 # - weak（hits 0/1/2）TTL 15 天；strong 带 TTL（outdated/超限降级）TTL 60 天；
@@ -81,7 +80,7 @@ class ONNXBackend:
 
 
 class OllamaBackend:
-    """备选后端：用户已卸载 Ollama，保留接口证明 provider 可切换。"""
+    """备选后端：通过本机 Ollama 服务生成 embedding。"""
 
     name = "ollama"
 
@@ -157,10 +156,10 @@ class MemoryStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.backend = backend or ONNXBackend()
         self.judge = judge
-        # 阶段30：judge 返回 "merge" 时调用，把同一事实的详略两版融合成一条。
+        # judge 返回 "merge" 时调用，把同一事实的详略两版融合成一条。
         # 默认 None（不融合），只有 cli.py 注入 llm_merge 才启用。
         self.merger = merger
-        # 阶段42：永久记忆上限，取 30/50/100 三档，非法值回退默认。
+        # 永久记忆上限，取 30/50/100 三档，非法值回退默认。
         self.permanent_limit = (permanent_limit if permanent_limit in PERMANENT_LIMITS
                                 else PERMANENT_LIMIT_DEFAULT)
         self.similar_threshold = similar_threshold
@@ -168,7 +167,7 @@ class MemoryStore:
         self.snapshot_count = max(1, int(snapshot_count or 20))
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
-        # 阶段47：并发原子性——多进程（autoIngest / sweep / 手动删改）抢同一 SQLite 时，
+        # 并发原子性——多进程（autoIngest / sweep / 手动删改）抢同一 SQLite 时，
         # 写锁等待 5s 再报 SQLITE_BUSY，避免清理类操作直接崩掉。
         self.conn.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
@@ -210,13 +209,13 @@ class MemoryStore:
             """
         )
         self.conn.commit()
-        # 阶段49：存量 scope_user_id 为 NULL 的旧记忆一次性幂等归属到默认账号，
+        # 存量 scope_user_id 为 NULL 的旧记忆一次性幂等归属到默认账号，
         # 之后所有查询严格按 scope_user_id = ? 过滤，杜绝跨账号 NULL 通配命中。
         self.conn.execute(
             "UPDATE memories SET scope_user_id=? WHERE scope_user_id IS NULL",
             (DEFAULT_USER_ID,),
         )
-        # 阶段49：存量隐私字段一次性脱敏清空（会话 id 不落盘），新库不再建该列。
+        # 存量隐私字段一次性脱敏清空（会话 id 不落盘），新库不再建该列。
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(memories)")}
         if "source_session" in cols:
             self.conn.execute(
@@ -237,9 +236,9 @@ class MemoryStore:
     def _migrate_evidence(self):
         """老库补列 + 重算证据字段。幂等：已迁移过则空操作。
 
-        阶段18 约定：所有存量活跃记忆首次补列时重算为 weak/hits=0/短 TTL，
+        约定：所有存量活跃记忆首次补列时重算为 weak/hits=0/短 TTL，
         不因历史来源豁免（用户 m04502 明确"老数据按新规则重算"）；
-        阶段42：迁移只针对真正新增的列，已有列的库不再触动存量 TTL（用户 m03156）。
+        迁移只针对真正新增的列，已有列的库不再触动存量 TTL。
         """
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(memories)")}
         added = []
@@ -261,7 +260,7 @@ class MemoryStore:
                 "WHERE superseded_by IS NULL",
                 (EVIDENCE_TTL_SECONDS,),
             )
-        # 阶段42：存量 TTL 不批量重算（用户 m03156：存量不改 TTL）。
+        # 存量 TTL 不批量重算。
         # 永久 = evidence='strong' AND expires_at IS NULL（由列推导，无需新增列）。
         # 存量 strong 保持原 TTL 不动，等待人工或上限降级逻辑逐步收敛。
         self.conn.commit()
@@ -280,7 +279,7 @@ class MemoryStore:
     def _snapshot(self, reason: str, rows):
         """变更前写快照（保留最近 N 份），供误合并/误删回滚。
 
-        阶段47：写入后立即裁剪到最近 snapshot_count 份——快照本身也是实体，
+        写入后立即裁剪到最近 snapshot_count 份——快照本身也是实体，
         不能只写不删，否则数据库随每次删改无限膨胀。
         """
         payload = json.dumps(
@@ -302,7 +301,7 @@ class MemoryStore:
         )
 
     def restore(self, snapshot_id: str, confirm: bool = False) -> dict:
-        """阶段47：从快照恢复记忆（管理后台「快照回滚」入口的后端）。
+        """从快照恢复记忆（管理后台「快照回滚」入口的后端）。
 
         语义逐字说明：把快照 payload 里的每一行按 INSERT OR REPLACE 覆盖回
         memories 表——已删除的恢复新增，被 superseded/改内容的恢复原状态。
@@ -399,7 +398,7 @@ class MemoryStore:
         }
 
     def list_snapshots(self, limit: int = 30) -> list[dict]:
-        """阶段47：列出可回滚快照（不含 payload，避免大字段下发）。"""
+        """列出可回滚快照（不含 payload，避免大字段下发）。"""
         rows = self.conn.execute(
             "SELECT id, created_at, reason, length(payload) AS bytes, payload "
             "FROM snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?",
@@ -470,7 +469,7 @@ class MemoryStore:
         vec = self.backend.embed([content])[0]
         new_id = self._new_id()
 
-        # 阶段49：锁外完成候选读取与 LLM 判定（judge/merger 是网络请求），
+        # 锁外完成候选读取与 LLM 判定（judge/merger 是网络请求），
         # 不持写锁，避免 busy_timeout=5000 下其他写入者超时；锁内只做复核与落盘。
         plan = None
         for old_id, old_content, sim in self._nearest(
@@ -564,7 +563,7 @@ class MemoryStore:
         # metadata 内嵌可读时间戳镜像，便于导出/审计时不查列也能看到时间
         meta.setdefault("timestamp", now)
         meta.setdefault("updated_at", now)
-        # 阶段37：显式「记住 X」由调用方 strong=True 直接落为永久记忆（带理由留痕），
+        # 显式「记住 X」由调用方 strong=True 直接落为永久记忆（带理由留痕），
         # 不经过 hits 累计，与用户意图绑定而非抽取推断。
         if strong:
             meta.setdefault("evidence_reason", "explicit-user-instruction")
@@ -591,7 +590,7 @@ class MemoryStore:
         )
 
     def touch(self, mid: str, now: int = None, commit: bool = True):
-        """阶段42：一次"被采纳"的证据计数。hits+1、刷新 TTL；满 3 次转 strong（永久）。
+        """一次"被采纳"的证据计数。hits+1、刷新 TTL；满 3 次转 strong（永久）。
 
         只有两种调用来源：（a）memory_used 回执（agent 明确采纳）；
         （b）add 命中相同内容（再次提及）。单纯 search 不调用本方法。
@@ -664,7 +663,7 @@ class MemoryStore:
         ).fetchone()[0]
 
     def permanent_warning(self) -> Optional[str]:
-        """距永久上限 5 条起提醒手动清理（用户 m03156，避免误删）。"""
+        """距永久上限 5 条起提醒手动清理，避免误删。"""
         remaining = self.permanent_limit - self.permanent_count()
         if 0 <= remaining <= PERMANENT_WARN_OFFSET:
             return ("您的永久记忆即将达到上限。请前往记忆管理后台手动清理不需要的记忆。"
@@ -690,7 +689,7 @@ class MemoryStore:
                 "（不删除任何旧记忆）。请前往记忆管理后台手动清理不需要的记忆。")
 
     def sweep(self, now: int = None) -> dict:
-        """阶段42 双向衰减 sweep（用户 m03156/m03162 拍板）：
+        """双向衰减 sweep：
 
         - 任意记忆 TTL 到点且未召回 → hits-1 并重置窗口；
           weak 重置 15 天，带 TTL 的 strong（过时/超限降级）重置 60 天；
@@ -700,7 +699,7 @@ class MemoryStore:
         """
         if now is None:
             now = int(time.time())
-        # 阶段47：read-compute-write（SELECT 过期 → 逐个删/衰减 → 计数）全程持写锁，
+        # read-compute-write（SELECT 过期 → 逐个删/衰减 → 计数）全程持写锁，
         # 避免与 autoIngest / 手动删改并发时互相覆盖；异常回滚。
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -793,7 +792,7 @@ class MemoryStore:
 
     # ---- 维护 ------------------------------------------------------------
     def delete(self, mid: str, reason: str = "manual") -> bool:
-        # 阶段47：快照 + 删除同一把写锁，避免并发下丢了快照或重复删。
+        # 快照 + 删除同一把写锁，避免并发下丢了快照或重复删。
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             row = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()

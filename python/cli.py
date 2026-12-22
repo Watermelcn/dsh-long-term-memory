@@ -1,7 +1,7 @@
 """长期记忆插件的 Python CLI 包装。
 
 每次调用一个进程：stdin 读一行 JSON 参数，stdout 输出一行 JSON 结果。
-存储逻辑在插件本目录 memory_store.py（优先加载）；仅当本目录缺失时回退开发期 mem0-poc 副本。
+存储逻辑在插件本目录 memory_store.py。
 
 命令：add / search / memory_used / sweep / update / delete / restore / snapshots / list / ingest / recheck / status / rules_check / rules_install
 环境变量：MEMORY_DB_PATH（默认 ~/.dsh/long-term-memory/memories.sqlite）
@@ -20,11 +20,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = Path(__file__).resolve().parent
 # 自包含：核心引擎 memory_store.py 与 llm_client.py 都在本仓库 python/ 目录。
-# 仅当同目录找不到时，回退到开发时的 ../mem0-poc（老部署兼容）。
-if (HERE / "memory_store.py").exists():
-    sys.path.insert(0, str(HERE))
-else:
-    sys.path.insert(0, str(HERE.parent.parent / "mem0-poc"))
+sys.path.insert(0, str(HERE))
 
 from memory_store import MemoryStore, make_backend  # noqa: E402
 from llm_client import extract_facts, llm_judge, llm_merge  # noqa: E402
@@ -46,14 +42,13 @@ _SECRET_RE = re.compile(r"(?i)(sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|token[\"'\s:=]+
 
 
 def _safe_error(exc: Exception) -> str:
-    """统一错误回执：绝不把请求 URL、token 或 API key 回显进 stdout/会话日志。"""
+    """统一错误回执：绝不把本机路径、URL、token、API key 或原始异常文本回显进 stdout/会话日志。"""
     text = str(exc)
     if (_SECRET_RE.search(text) or _URL_RE.search(text)
+            or re.search(r"[A-Za-z]:[\\/]\S+", text)
             or "MEMORY_LLM_BRIDGE_TOKEN" in text or "x-api-key" in text.lower()
             or "authorization" in text.lower()):
-        return "外部服务调用失败（错误详情已脱敏）"
-    if isinstance(exc, (ValueError, KeyError, FileNotFoundError)):
-        return text[:200]
+        return "外部服务或文件操作失败（错误详情已脱敏）"
     return "命令执行失败：" + type(exc).__name__
 
 
@@ -69,7 +64,7 @@ class _NoopBackend:
 def build_store(need_embedding=True):
     provider = os.environ.get("MEMORY_PROVIDER", "onnx")
     backend = make_backend(provider) if need_embedding else _NoopBackend()
-    # 去重阈值可由宿主经环境变量覆盖；阶段33 起默认 0.85 自动合并 /
+    # 去重阈值可由宿主经环境变量覆盖；起默认 0.85 自动合并 /
     # 0.75 进入 LLM 判定带（judge 新增 merge 判定，融合详略两版）。
     try:
         similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.85"))
@@ -87,8 +82,8 @@ def build_store(need_embedding=True):
         backend=backend,
         similar_threshold=similar_threshold,
         fuzzy_low=fuzzy_low,
-        merger=llm_merge,  # 阶段30：judge 判 merge 时融合详略两版
-        permanent_limit=permanent_limit,  # 阶段42：永久上限 30/50/100
+        merger=llm_merge,  # judge 判 merge 时融合详略两版
+        permanent_limit=permanent_limit,  # 永久上限 30/50/100
     )
 
 
@@ -100,7 +95,7 @@ def cmd_add(store, args):
     kind = args.get("kind") or "profile_fact"
     if kind not in ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact"):
         kind = "profile_fact"
-    # 阶段37：用户明确说「记住 X」走绿色通道——直接 strong 永久记忆，不靠 hits 累计。
+    # 用户明确说「记住 X」走绿色通道——直接 strong 永久记忆，不靠 hits 累计。
     # 只认调用方（agent）传来的显式意图，抽取回填（cmd_ingest）不带此标志。
     explicit = bool(args.get("explicit"))
     r = store.add(
@@ -111,7 +106,7 @@ def cmd_add(store, args):
         metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else None,
         strong=explicit,
     )
-    # 阶段18：回执行动/证据等级，便于调用方确认记忆是否被计为"再次提及"
+    # 回执行动/证据等级，便于调用方确认记忆是否被计为"再次提及"
     ev = store.conn.execute(
         "SELECT evidence, hits FROM memories WHERE id=?", (r.id,)
     ).fetchone()
@@ -148,7 +143,7 @@ def cmd_search(store, args):
             "hits": [],
             "note": "未找到相关记忆。如实告诉用户没有找到，不要编造。",
         }
-    # 阶段18：附上证据等级/hits，供 agent 判断哪些是 weak（3 次采纳内）
+    # 附上证据等级/hits，供 agent 判断哪些是 weak（3 次采纳内）
     hit_ids = [h.id for h in hits]
     ev_map = {}
     if hit_ids:
@@ -193,7 +188,7 @@ def cmd_update(store, args):
 
 
 def cmd_memory_used(store, args):
-    """阶段18：agent 引用/转述一条记忆后的回执，hits+1（满 3 转 strong）。
+    """agent 引用/转述一条记忆后的回执，hits+1（满 3 转 strong）。
 
     ids: 本轮回答实际引用/转述了的记忆 id 数组（来自 memory_search 的 hits[].id）。
     判断标准是"本轮回答是否引用/转述了该条目内容"，而不是它是否出现/相似/相关；
@@ -204,7 +199,7 @@ def cmd_memory_used(store, args):
     ids = [x for x in ids if x]
     if not ids:
         return {"ok": False, "error": "memory_used 需要合法的 ids（本轮回答实际引用/转述了的记忆 id 数组）"}
-    # 阶段49：批量回执在同一把写锁内完成，避免并发 memory_used 丢 hits 递增。
+    # 批量回执在同一把写锁内完成，避免并发 memory_used 丢 hits 递增。
     results = []
     store.conn.execute("BEGIN IMMEDIATE")
     try:
@@ -219,7 +214,7 @@ def cmd_memory_used(store, args):
 
 
 def cmd_sweep(store, args):
-    """阶段18：淘汰过期 weak / 超上限 weak，写快照可回滚。"""
+    """淘汰过期 weak / 超上限 weak，写快照可回滚。"""
     return {"ok": True, **store.sweep()}
 
 
@@ -231,7 +226,7 @@ def cmd_delete(store, args):
 
 
 def cmd_restore(store, args):
-    """阶段47：从快照恢复记忆（管理后台「快照回滚」入口）。
+    """从快照恢复记忆（管理后台「快照回滚」入口）。
 
     强制 confirm:true——防止误触把旧状态盖回来；恢复语义见
     memory_store.restore() 的 docstring（INSERT OR REPLACE 覆盖整行）。
@@ -245,7 +240,7 @@ def cmd_restore(store, args):
 
 
 def cmd_snapshots(store, args):
-    """阶段47：列出可回滚快照（不含 payload 大字段）。"""
+    """列出可回滚快照（不含 payload 大字段）。"""
     try:
         limit = max(1, min(100, int(args.get("limit") or 20)))
     except (TypeError, ValueError):
@@ -254,7 +249,7 @@ def cmd_snapshots(store, args):
 
 
 def cmd_list(store, args):
-    """阶段43：分页列出活跃记忆，供详情页「记忆管理后台」手动清理。
+    """分页列出活跃记忆，供详情页「记忆管理后台」手动清理。
 
     只读 SQLite，不加载 embedding；filter=permanent 时只列永久 strong。
     """
@@ -326,7 +321,7 @@ def cmd_ingest(store, args):
 def cmd_recheck(store, args):
     """存量去重：两两比对 active 条目，相似度在 [fuzzy_low, similar_threshold]
     区间的调 judge；判 same 的旧条标记 superseded_by 并写快照（可回滚）；
-    判 merge 的把两条融合成一条包含全部关键细节的新记忆（阶段30）；
+    判 merge 的把两条融合成一条包含全部关键细节的新记忆（）；
     判 contradiction 不动（矛盾需要结合上下文人工确认）。
     dry_run=true 只返回候选不写库。
     """
@@ -373,7 +368,7 @@ def cmd_recheck(store, args):
                  "tier": tier, "verdict": verdict}
             )
 
-    # 阶段49：锁外预计算融合文本与 embedding（网络/CPU 密集），锁内只复核+落盘，
+    # 锁外预计算融合文本与 embedding（网络/CPU 密集），锁内只复核+落盘，
     # 避免持写锁做 LLM 调用导致 busy_timeout=5000 下其他写入者超时。
     prepared = {}
     if not dry_run:
@@ -394,7 +389,7 @@ def cmd_recheck(store, args):
 
     changed = []
     if not dry_run:
-        # 阶段47/49：写阶段（复核 old_row/new_row → 快照 → 合并/去重 → 提交）
+        # 写阶段（复核 old_row/new_row → 快照 → 合并/去重 → 提交）
         # 全程持写锁，避免与 autoIngest / sweep 并发时互相覆盖；异常回滚。
         store.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -459,7 +454,7 @@ def _rules_snippet():
     """读取本仓库的 AGENTS-SNIPPET.md（UTF-8，无 BOM）。"""
     path = HERE.parent / "AGENTS-SNIPPET.md"
     if not path.exists():
-        raise FileNotFoundError("找不到 AGENTS-SNIPPET.md：" + str(path))
+        raise FileNotFoundError("找不到 AGENTS-SNIPPET.md")
     text = path.read_text(encoding="utf-8-sig")
     if "\ufffd" in text:
         raise ValueError("AGENTS-SNIPPET.md 解码异常（乱码）")
@@ -572,7 +567,7 @@ def cmd_status(store, _args):
         "snapshots": store.num_snapshots(),
         "recent": recent,
         "lastIngestAt": last_ingest_at,
-        # 阶段42：永久记忆上限与提醒
+        # 永久记忆上限与提醒
         "permanentCount": store.permanent_count(),
         "permanentLimit": store.permanent_limit,
         "warning": store.permanent_warning(),

@@ -28,13 +28,13 @@ fix: 修复 node v24 下 zstd 只解首帧导致回填不落盘
 docs: README 加 Ollama 后端链接
 ```
 
-历史上（阶段1-18）的中文 commit 是迁移前的遗留，不受此约束；从阶段19开始按规范写。
+v0.1.0 之前的历史中文 commit 不受此约束；之后按规范写。
 
 ## 版本号：commit-and-tag-version
 
 版本号由 [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) 根据 commit 类型自动推导，**不手工编辑 `package.json` 的 `version` 字段**：
 
-1. 本地准备好 devDependencies：`npm install`（使用 npmmirror 镜像可加速）。
+1. 本地准备好 devDependencies：`npm install`。
 2. 完成一批改动并提交后，执行：
 
    ```bash
@@ -50,5 +50,5 @@ docs: README 加 Ollama 后端链接
 
 ## 其他约定
 
-- 改动前先做文件级备份并核对 SHA256，改完跑回归验证，并在本地变更记录（如 `dsh-changelog.md`）记下「改了什么 / 为什么 / 怎么验证 / 怎么回滚」，保留可回滚的 Git 基线提交。
+- 改动前先做文件级备份并核对 SHA256，改完跑回归验证，并在 PR 描述或 `CHANGELOG.md` 记下「改了什么 / 为什么 / 怎么验证 / 怎么回滚」，保留可回滚的 Git 基线提交。
 - DSH 插件详情页读取的是 `package.json` 的 `version` 字段；commit-and-tag-version 更新后重载插件即生效。

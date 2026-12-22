@@ -1,5 +1,5 @@
 /**
- * 增量 checkpoint 调度器（阶段3）。
+ * 增量 checkpoint 调度器（）。
  *
  * 数据源：会话日志真相源 ~/.dsh/sessions/**\/session.v4.jsonl.zstd
  * 用 Node 内置 zstd 解压（Python 3.14 无 zstandard wheel），逐行 JSON.parse，
@@ -35,22 +35,27 @@ function decompressLog(raw) {
   }
   const chunks = [];
   let total = 0;
-  // 阶段49：压缩载荷内可能偶现 zstd 帧魔数（伪帧）。只有能成功解压的段才作为
+  // 压缩载荷内可能偶现 zstd 帧魔数（伪帧）。只有能成功解压的段才作为
   // 帧边界；失败时把后续候选点合并进当前段重试，避免误切导致整个会话永久卡住。
   let k = 0;
   while (k < starts.length) {
     const s = starts[k];
     let frame = null;
     let next = starts.length;
-    for (let j = k + 1; j <= starts.length; j++) {
+    let attempts = 0;
+    for (let j = k + 1; j <= starts.length && attempts < 16; j++) {
       const e = j < starts.length ? starts[j] : raw.length;
       try {
         frame = zstdDecompressSync(raw.subarray(s, e), { maxOutputLength: MAX_DECOMPRESSED });
         next = j;
         break;
-      } catch { /* 伪魔数或尾部未写完：继续合并后续段 */ }
+      } catch { attempts++; /* 伪魔数或尾部未写完：继续合并后续段 */ }
     }
-    if (!frame) throw new Error("decompressed log frame failed");
+    if (!frame) {
+      // 尾部帧半写入时保留已解码内容，避免已完整帧被永久阻塞；watermark 只推进到此处。
+      if (chunks.length) break;
+      throw new Error("decompressed log frame failed");
+    }
     total += frame.length;
     if (total > MAX_DECOMPRESSED) throw new Error("decompressed log too large");
     chunks.push(frame.toString("utf8"));

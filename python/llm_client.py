@@ -2,12 +2,12 @@
 
 两种后端（由环境变量 MEMORY_LLM_BACKEND 选择，默认 host）：
 - host：回调宿主插件的本地桥接路由（MEMORY_LLM_BRIDGE_URL），复用 DSH 自身的
-  workbuddy 订阅通道跑 hy4flash。凭据由宿主持有，Python 侧不接触任何 key。
+  宿主订阅通道跑 hy4flash。凭据由宿主持有，Python 侧不接触任何 key。
   配置里的 llmModel / provider 由插件经桥接路由传给宿主。
 - custom：用户自带的服务，支持两种 API 格式（由 MEMORY_LLM_API_FORMAT 选择）：
   - openai（默认）：POST {base}/chat/completions，Authorization: Bearer
   - anthropic：POST {base}/v1/messages，x-api-key + anthropic-version: 2023-06-01
-  适用于 DeepSeek / OpenAI(ChatGPT) / Anthropic / 类 workbuddy 网关注入点。
+  适用于 DeepSeek / OpenAI(ChatGPT) / Anthropic / 类网关注入点。
   base_url 与 model 走配置，API key 只从环境变量或凭据文件现场读取，绝不写进
   源码/命令/日志/配置。
 
@@ -144,7 +144,7 @@ def _safe_http_error(kind: str, exc: Exception) -> RuntimeError:
 
 
 def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
-    """回调宿主插件的本地 LLM 桥接路由，复用 workbuddy 订阅通道。"""
+    """回调宿主插件的本地 LLM 桥接路由，复用宿主订阅通道。"""
     url = os.environ.get("MEMORY_LLM_BRIDGE_URL")
     if not url:
         raise RuntimeError("host 后端缺少 MEMORY_LLM_BRIDGE_URL")
@@ -177,7 +177,7 @@ def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
     except (ValueError, TypeError):
         raise RuntimeError("LLM 桥接返回格式异常") from None
     if not data.get("ok"):
-        raise RuntimeError("LLM 桥接失败: " + str(data.get("error", "unknown")))
+        raise RuntimeError("LLM 桥接失败（错误详情已脱敏）")
     return str(data.get("answer", "")).strip()
 
 
@@ -193,14 +193,17 @@ def _custom_api_key() -> str:
             return key
     ref = os.environ.get("MEMORY_LLM_API_KEY_CRED", "").strip()
     if ref:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", ref):
+            raise RuntimeError("凭据键名格式非法")
         try:
-            text = CRED.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise RuntimeError(f"无法读取凭据文件: {exc}") from exc
-        m = re.search(re.escape(ref) + r":\s*(\S+)", text)
-        if m:
-            return m.group(1).strip()
-        raise RuntimeError(f"凭据文件中找不到 {ref}")
+            lines = CRED.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            raise RuntimeError("无法读取凭据文件") from None
+        for line in lines:
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*[\"']?([^\"'\s#]+)", line)
+            if m and m.group(1) == ref:
+                return m.group(2)
+        raise RuntimeError("凭据文件中找不到指定键名")
     raise RuntimeError("custom 后端缺少 API key：请配置 apiKeyEnv / apiKeyCred 或环境变量 MEMORY_LLM_API_KEY")
 
 
@@ -235,7 +238,7 @@ def _chat_custom_openai(system: str, user_text: str, max_tokens: int, base: str,
         raise RuntimeError("custom(openai) 返回格式异常") from None
     choices = data.get("choices") or []
     if not choices:
-        raise RuntimeError("custom(openai) 返回空 choices: " + str(data.get("error", "")))
+        raise RuntimeError("custom(openai) 返回空 choices")
     return str(choices[0].get("message", {}).get("content") or "").strip()
 
 
@@ -334,7 +337,7 @@ def extract_facts(messages: list) -> list:
         kind = item.get("kind")
         if kind not in KINDS:
             continue
-        # 阶段30：结构化提取——从 JSON 字段拼文本，代码负责因果绑定与标识符补全，
+        # 结构化提取——从 JSON 字段拼文本，代码负责因果绑定与标识符补全，
         # 不再让 LLM 自己权衡"骨架 vs 细节"（自然语言描述管不住）。
         subject = str(item.get("subject") or "").strip()
         action = str(item.get("action_or_state") or "").strip()
@@ -371,14 +374,14 @@ def llm_judge(new: str, old: str) -> str:
     except Exception as exc:
         _diag("llm_judge", exc)
         return "different"  # 判定失败一律保守当不同，绝不误合并
-    # 阶段49：锚定单 token 输出。否定/复合句（"not same" / "same or different"）
+    # 锚定单 token 输出。否定/复合句（"not same" / "same or different"）
     # 一律判 different，绝不因子串匹配误合并或误标过时。
     m = re.fullmatch(r"\s*(same|merge|different|contradiction|outdated)\s*[.!。；;]?\s*", raw)
     return m.group(1) if m else "different"
 
 
 def llm_merge(new: str, old: str) -> str:
-    """阶段30：把同一核心事实的详略两版融合成一条（judge 返回 merge 时调用）。
+    """把同一核心事实的详略两版融合成一条（judge 返回 merge 时调用）。
 
     失败时返回空串，MemoryStore.add 会保守当 different 继续新增，绝不丢数据。
     """

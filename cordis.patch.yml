@@ -5,27 +5,27 @@
         provider: onnx
         minScore: 0.55
         userId: default
-        # 阶段42：永久记忆上限（30/50/100 三档，用户可改），临上限前告警
+        # 永久记忆上限（30/50/100 三档，可改），临近上限前告警
         permanentLimit: 30
         # AGENTS.md 使用规则文件路径；留空 = ~/.dsh/AGENTS.md
         rulesPath: ""
-        # 阶段3：写入自动化（先关，验证通过后再开）
+        # 自动回填开关（默认关闭，开启后会产生 LLM 费用）
         autoIngest: false
         checkpointBatchSize: 40
         maxSessionsPerRun: 3
         checkpointIntervalMinutes: 30
         checkpointDebounceSeconds: 20
-        # 阶段12：LLM 全部切宿主 hy4flash（host 桥接复用 workbuddy 订阅）
+        # LLM 后端：host=宿主桥接（无需额外 key），custom=自带服务
         llmBackend: host
         llmModel: hy4flash
         llmExtractMaxTokens: 2500
         llmJudgeMaxTokens: 64
         llmMergeMaxTokens: 600
-        # 阶段17：用户自带 LLM（llmBackend: custom，openai / anthropic 两种格式）
+        # 用户自带 LLM（llmBackend: custom，openai / anthropic 两种格式）
         llmBaseUrl: ""
         llmApiFormat: openai
         apiKeyEnv: ""
         apiKeyCred: ""
-        # 阶段33：sim>0.85 直接判重复（hits+1、不新增）；[0.75,0.85] 调 LLM 判定（含 merge）；<0.75 新增
+        # sim>similarThreshold 判重复；[fuzzyLow, similarThreshold] 调 LLM 判定；<fuzzyLow 新增
         similarThreshold: 0.85
         fuzzyLow: 0.75

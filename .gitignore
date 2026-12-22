@@ -2,7 +2,7 @@
 __pycache__/
 *.py[cod]
 
-# Node 依赖（standard-version 等开发工具）
+# Node 依赖（commit-and-tag-version 等开发工具）
 node_modules/
 
 # 回滚备份（不入库）
@@ -17,6 +17,5 @@ ingest_state.json
 *.sqlite-shm
 
 # 调试产物
-dsh-memory-error.log
 dsh-memory-debug-args.json
 debug_*.mjs

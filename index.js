@@ -20,21 +20,30 @@ export const inject = ["tools", "systemPrompt", "webServer"];
 
 const HERE = resolve(new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 const CLI = join(HERE, "python", "cli.py");
-const POC = resolve(HERE, "..", "mem0-poc");
 const DEFAULT_DB = "~/.dsh/long-term-memory/memories.sqlite";
 /** 插件详情页配置面板读取/切换开关用的本地路由。 */
 const ROUTE = "/plugins/long-term-memory/status";
-/** 阶段43：记忆管理后台（分页列表 / 二次确认删除）。 */
+/** 记忆管理后台（分页列表 / 二次确认删除）。 */
 const LIST_ROUTE = "/plugins/long-term-memory/list";
 const DELETE_ROUTE = "/plugins/long-term-memory/delete";
-/** 阶段47：快照回滚——列出可回滚快照 / 从快照恢复（管理后台入口）。 */
+/** 快照回滚——列出可回滚快照 / 从快照恢复（管理后台入口）。 */
 const SNAPSHOTS_ROUTE = "/plugins/long-term-memory/snapshots";
 const RESTORE_ROUTE = "/plugins/long-term-memory/restore";
-/** Python 子进程回调宿主 LLM（workbuddy/hy4flash）的本地桥接路由。 */
+/** Python 子进程回调宿主 LLM的本地桥接路由。 */
 const LLM_ROUTE = "/plugins/long-term-memory/llm";
-/** 阶段16：每次加载生成随机 token，仅通过环境变量交给自己的 Python 子进程，
+/** 每次加载生成随机 token，仅通过环境变量交给自己的 Python 子进程，
  *  外部本机进程不知道 token，无法盗用宿主订阅额度或篡改配置。 */
 const BRIDGE_TOKEN = randomBytes(24).toString("hex");
+
+/** 统一脱敏：本机路径、URL、凭据模式与临时文件名一律不进入返回值或日志。 */
+function scrubText(value) {
+  return String(value ?? "")
+    .replace(/[A-Za-z]:[\\/][^\s"'<>)\];,]+/g, "[PATH]")
+    .replace(/https?:\/\/[^\s"'<>]+/g, "[URL]")
+    .replace(/(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[^\s"']+|(?:api[_-]?key|token|secret|password|MYKEY)\s*[:=]\s*[^\s"',;]+)/gi, "[REDACTED]")
+    .replace(/dsh-memory-[A-Za-z0-9-]+/g, "[TMP]");
+}
+const safeError = (e) => scrubText(String(e?.scrubbedDetail ?? e?.message ?? e)).slice(0, 800);
 
 /** 由插件 Config 注入，缺省值在这里兜底（Config 形状见文末）。 */
 const DEFAULTS = {
@@ -45,29 +54,29 @@ const DEFAULTS = {
   minScore: 0.55,
   topK: 5,
   userId: "default",
-  // 阶段3 写入自动化
+  // 写入自动化
   autoIngest: false,              // 默认关闭；显式开启后才自动抽取写入
   checkpointBatchSize: 40,        // 每个会话每轮最多抽取的消息数
   maxSessionsPerRun: 3,           // 每轮最多处理几个会话（摊薄 LLM 账单）
   checkpointIntervalMinutes: 30,  // 定时兜底周期（分钟）
   checkpointDebounceSeconds: 20,  // turn/end 后延迟合并触发（秒）
-  // 阶段12 LLM 后端：host 桥接复用 DSH 自带 workbuddy 订阅，不另存 key
-  llmBackend: "host",             // host=经宿主 ctx.llm 桥接（workbuddy 订阅）/ custom=自带服务
-  llmModel: "hy4flash",           // 宿主 provider=workbuddy 下的模型 id（custom 下为该服务模型 id）
+  // LLM 后端：host 桥接复用 DSH 自带模型订阅，不另存 key
+  llmBackend: "host",             // host=经宿主 ctx.llm 桥接/ custom=自带服务
+  llmModel: "hy4flash",           // 宿主通道下的模型 id（custom 下为该服务模型 id）
   llmExtractMaxTokens: 2500,      // 抽取输出预算（含 thinking）
   llmJudgeMaxTokens: 64,          // 判定输出预算（thinking 会占用，需留余量）
-  llmMergeMaxTokens: 600,         // 阶段30 merge 融合输出预算
-  // 阶段17：用户自带 LLM（llmBackend: custom），支持两种 API 格式
+  llmMergeMaxTokens: 600,         // merge 融合输出预算
+  // 用户自带 LLM（llmBackend: custom），支持两种 API 格式
   llmBaseUrl: "",                 // 如 https://api.deepseek.com / https://api.openai.com/v1
   llmApiFormat: "openai",         // custom 的 API 格式：openai=chat/completions / anthropic=/v1/messages
   apiKeyEnv: "",                  // API key 所在的环境变量名（key 本体不写进配置）
   apiKeyCred: "",                 // 或凭据文件中的键名（~/.dsh/.credentials.yaml）
-  // 阶段33 去重阈值：sim>0.85 直接判重复（hits+1、不新增）；[0.75,0.85] 才调 judge（含 merge）；<0.75 新增。
+  // 去重阈值：sim>0.85 直接判重复（hits+1、不新增）；[0.75,0.85] 才调 judge（含 merge）；<0.75 新增。
   similarThreshold: 0.85,
   fuzzyLow: 0.75,
-  // 阶段42：永久记忆上限（30/50/100 三档，默认30）
+  // 永久记忆上限（30/50/100 三档，默认30）
   permanentLimit: 30,
-  // 阶段42：AGENTS.md 使用规则文件路径（默认 ~/.dsh/AGENTS.md）
+  // AGENTS.md 使用规则文件路径（默认 ~/.dsh/AGENTS.md）
   rulesPath: "",
 };
 
@@ -122,12 +131,11 @@ async function resolvePython(config) {
   throw new Error("找不到可用的 Python（请配置 pythonPath）");
 }
 
-/** 找 ONNX 模型目录：Config 指定 → 本仓库 python/models → 开发目录 mem0-poc/models。 */
+/** 找 ONNX 模型目录：Config 指定 → 本仓库 python/models/bge-m3。 */
 function resolveModelDir(config) {
   if (config.modelPath) return config.modelPath;
   const candidates = [
     join(HERE, "python", "models", "bge-m3"),       // 自包含：放进仓库
-    resolve(HERE, "..", "mem0-poc", "models", "bge-m3"), // 开发/本机已下载
   ];
   for (const d of candidates) {
     if (existsSync(join(d, "model.onnx"))) return d;
@@ -170,7 +178,7 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_PERMANENT_LIMIT = String(config.permanentLimit ?? 30);
     const modelDir = resolveModelDir(config);
     if (modelDir) env.MEMORY_MODEL_DIR = modelDir;
-    // 阶段12：把宿主 LLM 桥接地址与模型参数传给 Python 子进程。
+    // 把宿主 LLM 桥接地址与模型参数传给 Python 子进程。
     // 端口每次启动不同，必须从 ctx.webServer 现场取（优先 listenedPort，回退 server.address()）。
     env.MEMORY_LLM_BACKEND = config.llmBackend;
     env.MEMORY_LLM_MODEL = config.llmModel;
@@ -182,7 +190,7 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_LLM_API_FORMAT = String(config.llmApiFormat ?? "openai");
     env.MEMORY_LLM_API_KEY_ENV = String(config.apiKeyEnv ?? "");
     env.MEMORY_LLM_API_KEY_CRED = String(config.apiKeyCred ?? "");
-    // 阶段49：宿主侧解析密钥并只经子进程 env 传递，不写配置/命令/日志。
+    // 宿主侧解析密钥并只经子进程 env 传递，不写配置/命令/日志。
     // 优先环境变量引用，其次 ~/.dsh/.credentials.yaml 中的凭据键名。
     const keyEnvName = String(config.apiKeyEnv ?? "").trim();
     const credKeyName = String(config.apiKeyCred ?? "").trim();
@@ -204,31 +212,23 @@ async function callCli(ctx, config, command, args) {
     try {
       const { stdout } = await execFileAsync(python, [CLI, argFile], {
         env,
-        cwd: POC,
+        cwd: HERE,
         timeout: 60000,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
       });
       var stdoutText = stdout;
     } catch (err) {
-      // 诊断日志：写到临时目录，读完即可删；工具返回值里 stderr 常被吞。
-      try {
-        const diag = join(tmpdir(), "dsh-memory-error.log");
-        const scrub = (s) => String(s ?? "")
-          .replace(/https?:\/\/[^\s"'<>]+/g, "[URL]")
-          .replace(/(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[^\s"']+)/g, "[REDACTED]");
-        const info = [
-          "cmd=" + cliCommand,
-          "code=" + err.code,
-          "signal=" + err.signal,
-          "killed=" + err.killed,
-          "stdout=" + JSON.stringify(scrub(err.stdout)),
-          "stderr=" + JSON.stringify(scrub(err.stderr)),
-          "message=" + scrub(err.message),
-          "",
-        ].join("\n");
-        writeFileSync(diag, info, "utf8");
-      } catch { /* ignore */ }
+      // 诊断信息只附在脱敏后的错误对象上，不落固定路径日志。
+      err.scrubbedDetail = [
+        "cmd=" + cliCommand,
+        "code=" + err.code,
+        "signal=" + err.signal,
+        "killed=" + err.killed,
+        "stdout=" + scrubText(err.stdout),
+        "stderr=" + scrubText(err.stderr),
+        "message=" + scrubText(err.message),
+      ].join(" | ");
       throw err;
     }
     const stdout = stdoutText;
@@ -262,7 +262,7 @@ const toolDefs = [
         action: { type: "string" }, id: { type: "string" },
         similarity: { type: "number" }, detail: { type: "string" },
         evidence: { type: "string" }, hits: { type: "number" },
-        // 阶段42 永久记忆上限告警：有值时为提示字符串，通常为 null。
+        // 永久记忆上限告警：有值时为提示字符串，通常为 null。
         // 宿主 output schema 校验器只接受单一 type（不支持 type 数组），
         // 且 additionalProperties:false 要求字段必须声明。故这里按 string
         // 声明，execute() 在 warning 为 null 时移除该字段，两种取值都能过校验。
@@ -344,7 +344,7 @@ const toolDefs = [
   },
 ];
 
-/** 阶段49：宿主 output schema 校验器不接受 type 数组与 null 值；warning 为 null 时移除字段。 */
+/** 宿主 output schema 校验器不接受 type 数组与 null 值；warning 为 null 时移除字段。 */
 export function sanitizeToolResult(result) {
   if (result && typeof result === "object" && result.warning === null) {
     const copy = { ...result };
@@ -381,8 +381,7 @@ export function apply(ctx, config) {
             const result = await callCli(ctx, cfg, def.name, payload);
             return sanitizeToolResult(result);
           } catch (error) {
-            const stderr = error?.stderr ? " | stderr: " + String(error.stderr).slice(0, 800) : "";
-            return { error: String(error?.message ?? error) + stderr };
+            return { error: safeError(error) };
           }
         },
       });
@@ -391,14 +390,14 @@ export function apply(ctx, config) {
     sctx.effect(() => () => disposers.forEach((d) => { try { d(); } catch { /* ignore */ } }), "long-term-memory: dispose tools");
   });
 
-  // ---- 阶段3：写入自动化 ----
+  // ---- 写入自动化 ----
   // 触发只做"加速信号"：turn/end 与 agent/status 把一次 checkpoint 合并到
   // debounce 秒后执行；真正的数据源是会话日志，watermark 用全局 seq，
   // 所以事件漏发/重发都不会重复抽取。定时兜底保证无人触发时也能推进。
-  // 阶段5：共享调度器句柄——详情页切开关后立即触发一次回填，
+  // 共享调度器句柄——详情页切开关后立即触发一次回填，
   // 不必等下一次 turn/end 或 30 分钟定时兜底。
   const runtime = { tick: null, lastTick: null };
-  // 阶段5 修复：autoIngest 检查放进 tick() 而非 effect 入口。
+  // 修复：autoIngest 检查放进 tick() 而非 effect 入口。
   // 详情页 configEditor.edit 可能只原地更新 config、不重载插件；
   // 入口 early-return 会让调度器永远注册不起来（本次开关失效的根因）。
   ctx.effect(() => {
@@ -424,7 +423,7 @@ export function apply(ctx, config) {
                 user_id: cfg.userId,
               });
             } catch (error) {
-              return { error: String(error?.message ?? error) };
+              return { error: safeError(error) };
             }
           }
         );
@@ -433,8 +432,8 @@ export function apply(ctx, config) {
           log(`checkpoint: sessions=${report.sessions} ingested=${report.ingested} facts=${report.facts} added=${report.added} skipped=${report.skipped}`);
         }
       } catch (error) {
-        runtime.lastTick = { at: Date.now(), status: "error", error: String(error?.message ?? error) };
-        warn("checkpoint 调度失败：" + String(error?.message ?? error));
+        runtime.lastTick = { at: Date.now(), status: "error", error: safeError(error) };
+        warn("checkpoint 调度失败：" + safeError(error));
       } finally {
         running = false;
       }
@@ -477,7 +476,7 @@ export function apply(ctx, config) {
     };
   }, "long-term-memory: auto ingest scheduler");
 
-  // ---- 阶段18：证据分级 TTL 清理 ----
+  // ---- 证据分级 TTL 清理 ----
   // 每天一次淘汰 14 天无活跃的 weak（写快照可回滚）；与 autoIngest 无关，
   // 即使关闭自动回填也维护库容量。启动后延迟 60s 跑首轮。
   ctx.effect(() => {
@@ -500,7 +499,7 @@ export function apply(ctx, config) {
     return () => { clearTimeout(boot); clearInterval(timer); };
   }, "long-term-memory: evidence sweep");
 
-  // ---- 阶段4：插件详情页配置面板 ----
+  // ---- 插件详情页配置面板 ----
   // bundle 级 `plugins.bundle.config` slot 不携带 form（formFor 只给 row/item），
   // 所以开关的读写走本插件自己的 webServer 路由；写回用 configEditor 改 profile
   // 的 row config（skill 明确要求，禁止直接写 cordis.patch.yml）。
@@ -515,9 +514,10 @@ export function apply(ctx, config) {
     const editor = ctx.get?.("configEditor");
     const entry = ctx.fiber?.entry;
     // 仅允许同源的插件详情页面板调用（Origin 校验）；同进程子进程直连不受影响。
-    const sameOrigin = (req) => {
+    // 状态变更路由要求明确 Origin，避免本机低权限进程无 Origin 直连改配置/删记忆。
+    const sameOrigin = (req, { requireOrigin = false } = {}) => {
       const origin = req.headers?.origin;
-      if (!origin) return true; // Node 子进程等无 Origin 的本地调用
+      if (!origin) return !requireOrigin;
       try {
         const u = new URL(origin);
         if (u.protocol !== "http:") return false;
@@ -534,7 +534,7 @@ export function apply(ctx, config) {
         path: ROUTE,
         handler: async (req, res) => {
           try {
-            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (!sameOrigin(req, { requireOrigin: req.method === "POST" })) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method === "GET" || req.method === "HEAD") {
               const result = await callCli(ctx, cfg, "status", {});
               const rulesPath = cfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
@@ -572,7 +572,7 @@ export function apply(ctx, config) {
               let body = {};
               try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
               catch { send(res, { ok: false, error: "BAD_JSON" }, 400); return; }
-              // 阶段42：一键安装 AGENTS.md 使用规则（幂等、带哨兵、自动备份）。
+              // 一键安装 AGENTS.md 使用规则（幂等、带哨兵、自动备份）。
               if (body.action === "install_rules") {
                 const rulesPath = cfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
                 const result = await callCli(ctx, cfg, "rules_install", { path: rulesPath });
@@ -594,7 +594,7 @@ export function apply(ctx, config) {
               }
               await editor.edit(entry, (cur) => ({ ...(cur ?? {}), autoIngest: value }));
               send(res, { ok: true, autoIngest: value, restarting: true });
-              // 阶段5：开启后立即触发一次回填，不必等 turn/end 或定时兜底。
+              // 开启后立即触发一次回填，不必等 turn/end 或定时兜底。
               // 延迟 2s 让配置写入/插件重载稳定；若实例被重载，旧 tick 会被 dispose，
               // 新实例的 bootTimer 也会在 15s 内自行跑首轮，双保险。
               if (value === true && typeof runtime.tick === "function") {
@@ -606,12 +606,12 @@ export function apply(ctx, config) {
             res.setHeader("allow", "GET, POST");
             res.end();
           } catch (error) {
-            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+            send(res, { ok: false, error: safeError(error) }, 200);
           }
         },
       }, "long-term-memory: config panel route");
 
-      // 阶段43：记忆管理后台——分页列出活跃记忆（只读，无 embedding）。
+      // 记忆管理后台——分页列出活跃记忆（只读，无 embedding）。
       ctx.webServer.register({
         kind: "exact",
         path: LIST_ROUTE,
@@ -631,18 +631,18 @@ export function apply(ctx, config) {
             const result = await callCli(ctx, cfg, "list", { filter, limit, offset });
             send(res, result);
           } catch (error) {
-            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+            send(res, { ok: false, error: safeError(error) }, 200);
           }
         },
       }, "long-term-memory: memory list route");
 
-      // 阶段43：删除记忆——强制 confirm:true 兜底（前端另有二次确认弹窗）。
+      // 删除记忆——强制 confirm:true 兜底（前端另有二次确认弹窗）。
       ctx.webServer.register({
         kind: "exact",
         path: DELETE_ROUTE,
         handler: async (req, res) => {
           try {
-            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (!sameOrigin(req, { requireOrigin: true })) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method !== "POST") {
               res.statusCode = 405;
               res.setHeader("allow", "POST");
@@ -671,12 +671,12 @@ export function apply(ctx, config) {
             const result = await callCli(ctx, cfg, "delete", { id, reason: "manual-ui" });
             send(res, result);
           } catch (error) {
-            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+            send(res, { ok: false, error: safeError(error) }, 200);
           }
         },
       }, "long-term-memory: memory delete route");
 
-      // 阶段47：列出可回滚快照（只读 GET，不含 payload 大字段）。
+      // 列出可回滚快照（只读 GET，不含 payload 大字段）。
       ctx.webServer.register({
         kind: "exact",
         path: SNAPSHOTS_ROUTE,
@@ -692,19 +692,19 @@ export function apply(ctx, config) {
             const result = await callCli(ctx, cfg, "snapshots", {});
             send(res, result);
           } catch (error) {
-            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+            send(res, { ok: false, error: safeError(error) }, 200);
           }
         },
       }, "long-term-memory: snapshots list route");
 
-      // 阶段47：从快照恢复——强制 confirm:true 兜底（前端另有二次确认弹窗）。
+      // 从快照恢复——强制 confirm:true 兜底（前端另有二次确认弹窗）。
       // 写路径最小化：只带 snapshot_id + confirm，不回传浏览器完整状态。
       ctx.webServer.register({
         kind: "exact",
         path: RESTORE_ROUTE,
         handler: async (req, res) => {
           try {
-            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (!sameOrigin(req, { requireOrigin: true })) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method !== "POST") {
               res.statusCode = 405;
               res.setHeader("allow", "POST");
@@ -733,20 +733,20 @@ export function apply(ctx, config) {
             const result = await callCli(ctx, cfg, "restore", { snapshot_id: sid, confirm: true });
             send(res, result);
           } catch (error) {
-            send(res, { ok: false, error: String(error?.message ?? error) }, 200);
+            send(res, { ok: false, error: safeError(error) }, 200);
           }
         },
       }, "long-term-memory: memory restore route");
     } catch (error) {
-      warn("配置/管理路由注册失败：" + String(error?.message ?? error));
+      warn("配置/管理路由注册失败：" + safeError(error));
       // 任一路由注册失败都返回统一 disposer，避免泄漏。
       return () => {};
     }
     return () => {};
   }, "long-term-memory: config panel route effect");
 
-  // ---- 阶段12：宿主 LLM 桥接 ----
-  // Python 子进程（llm_client.py）无法直接拿到 workbuddy 的 OAuth token，
+  // ---- 宿主 LLM 桥接 ----
+  // Python 子进程（llm_client.py）无法直接拿到 宿主订阅凭证，
   // 但宿主插件能用 ctx.get("llm") 复用订阅通道。这里把 LLM 调用暴露成
   // 仅监听 127.0.0.1 的本地路由，供子进程回调，实现「LLM 全部切 hy4flash」。
   ctx.effect(() => {
@@ -784,18 +784,21 @@ export function apply(ctx, config) {
           let size = 0;
           for await (const c of req) {
             size += c.length;
-            if (size > 1_000_000) break;
+            if (size > 262144) break;
             chunks.push(c);
           }
           let body = {};
           try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
           catch { send(res, { ok: false, error: "BAD_JSON" }, 400); return; }
 
-          const system = typeof body.system === "string" ? body.system : "只输出一个词。";
+          const system = typeof body.system === "string" ? body.system.slice(0, 16384) : "只输出一个词。";
           const text = typeof body.text === "string" ? body.text : "";
+          if (text.length > 262144) { send(res, { ok: false, error: "TEXT_TOO_LARGE" }, 400); return; }
           const maxTokens = Math.max(16, Math.min(8192, Number(body.maxTokens) || 64));
-          const model = typeof body.model === "string" && body.model ? body.model : current().llmModel;
-          const provider = typeof body.provider === "string" && body.provider ? body.provider : "workbuddy";
+          // 仅允许宿主订阅通道与受控模型 id，防止 token 持有者借用路由调用任意 provider。
+          const provider = "workbuddy";
+          const model = typeof body.model === "string" && /^[A-Za-z0-9._:-]{1,64}$/.test(body.model)
+            ? body.model : current().llmModel;
           const started = Date.now();
           try {
             const ac = new AbortController();
@@ -840,13 +843,13 @@ export function apply(ctx, config) {
               elapsedMs: Date.now() - started,
             });
           } catch (e) {
-            warn(`LLM 桥接调用失败：${String(e?.message ?? e)}`);
-            send(res, { ok: false, error: String(e?.message ?? e), code: e?.code ?? null });
+            warn(`LLM 桥接调用失败：${safeError(e)}`);
+            send(res, { ok: false, error: "BRIDGE_ERROR", code: e?.code ?? null });
           }
         },
       }, "long-term-memory: host llm bridge route");
     } catch (error) {
-      warn("LLM 桥接路由注册失败：" + String(error?.message ?? error));
+      warn("LLM 桥接路由注册失败：" + safeError(error));
       return () => {};
     }
   }, "long-term-memory: host llm bridge effect");

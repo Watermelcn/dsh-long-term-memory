@@ -26,7 +26,7 @@ function mockRes() {
 }
 function postReq(body) {
   const r = Readable.from([Buffer.from(JSON.stringify(body), 'utf8')])
-  r.method = 'POST'; r.url = '/plugins/long-term-memory/delete'; r.headers = {}
+  r.method = 'POST'; r.url = '/plugins/long-term-memory/delete'; r.headers = { origin: 'http://127.0.0.1:64675' }
   return r
 }
 
@@ -46,7 +46,7 @@ for (const c of cases) {
   const res = mockRes()
   if (c.body === null) {
     const r = Readable.from([Buffer.from('{bad-json', 'utf8')])
-    r.method = 'POST'; r.url = '/plugins/long-term-memory/delete'; r.headers = {}
+    r.method = 'POST'; r.url = '/plugins/long-term-memory/delete'; r.headers = { origin: 'http://127.0.0.1:64675' }
     await delRoute.handler(r, res)
   } else {
     await delRoute.handler(postReq(c.body), res)
@@ -55,6 +55,15 @@ for (const c of cases) {
   console.log(`${c.name}: ${ok ? 'PASS' : 'FAIL'} (${res.statusCode} ${res.body})`)
   allOk = allOk && ok
 }
+
+// 状态变更路由必须要求明确 Origin，挡住本机无 Origin 直连。
+const noOriginRes = mockRes()
+const noOriginReq = Readable.from([Buffer.from('{}', 'utf8')])
+noOriginReq.method = 'POST'; noOriginReq.url = '/plugins/long-term-memory/delete'; noOriginReq.headers = {}
+await delRoute.handler(noOriginReq, noOriginRes)
+const originOk = noOriginRes.statusCode === 403 && String(noOriginRes.body || '').includes('FORBIDDEN_ORIGIN')
+console.log('missing_origin_rejected: ' + (originOk ? 'PASS' : 'FAIL') + ' (' + noOriginRes.statusCode + ' ' + noOriginRes.body + ')')
+allOk = allOk && originOk
 
 console.log('ROUTE_GUARD_SUMMARY=' + (allOk ? 'ALL_PASS' : 'SOME_FAIL'))
 process.exit(allOk ? 0 : 1)

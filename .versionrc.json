@@ -8,8 +8,8 @@
     { "type": "chore", "section": "🔧 杂项", "hidden": false },
     { "type": "revert", "section": "↩️ 回滚", "hidden": false }
   ],
-  "commitUrlFormat": "",
-  "compareUrlFormat": "",
+  "commitUrlFormat": "https://github.com/Watermelcn/dsh-long-term-memory/commit/{{hash}}",
+  "compareUrlFormat": "https://github.com/Watermelcn/dsh-long-term-memory/compare/{{previousTag}}...{{currentTag}}",
   "header": "# 更新日志\n\n本文件由 commit-and-tag-version 自动生成，请勿手工编辑。\n",
   "commitGroupsSort": "title",
   "commitsSort": ["scope", "subject"]

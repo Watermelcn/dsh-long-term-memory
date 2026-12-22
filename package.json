@@ -4,6 +4,17 @@
   "private": true,
   "type": "module",
   "description": "Cross-session long-term memory backed by local bge-m3 ONNX embeddings and SQLite. Adds a config panel in the plugin detail page for toggling auto backfill.",
+  "license": "MIT",
+  "author": "Watermelcn",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Watermelcn/dsh-long-term-memory.git"
+  },
+  "homepage": "https://github.com/Watermelcn/dsh-long-term-memory#readme",
+  "bugs": {
+    "url": "https://github.com/Watermelcn/dsh-long-term-memory/issues"
+  },
+  "keywords": ["dsh", "plugin", "long-term-memory", "bge-m3", "sqlite", "onnx"],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
