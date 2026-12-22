@@ -37,26 +37,28 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 规则段落用 `<!-- dsh-long-term-memory:rules-begin -->` / `:rules-end -->` 包裹，重复安装只替换
 标记之间的内容，不动你手写的其他规则。
 
-## 模型与 Embedding 后端（二选一）
+## 模型与 Embedding 后端（按体积/精度自选）
 
 插件支持两种本地 embedding 后端，向量维度一致（1024），索引可跨后端复用；
-切换只需改配置 `provider`，不用重建记忆库。模型约 2.13GB，不放进 Git 仓库。
+切换只需改配置 `provider`，不用重建记忆库。模型权重不放进 Git 仓库，由你按需选择：
 
-### 方案 A：ONNX（默认，推荐）
+| 方案 | `provider` | 体积 | 精度 / 前提 | 适合谁 |
+|---|---|---|---|---|
+| **A. 完整 ONNX（默认）** | `onnx` | 约 2.13 GB | bge-m3 fp32，精度最高；进程内运行，无常驻服务，需 `pip install onnxruntime numpy tokenizers` | 追求最佳召回、磁盘充裕 |
+| **B. Ollama + GGUF（轻量）** | `ollama` | 约 418 MB（Q4_K_M） | 量化模型向量精度略低于 fp32（无同口径评测，不报具体掉点）；需本机安装并启动 Ollama | 想省 1.7 GB 磁盘、已有 Ollama |
 
-进程内运行、无常驻服务，需 `pip install onnxruntime numpy tokenizers`。
+### 方案 A：完整 ONNX
 
 1. 从 ModelScope 下载 BAAI/bge-m3 的 ONNX 版，放到
-   `python/models/bge-m3/`（model.onnx 子目录下的 `model.onnx` / `model.onnx_data`
+   `python/models/bge-m3/`（`model.onnx` 子目录下的 `model.onnx` / `model.onnx_data`
    与根目录的 `tokenizer.json`）：
    https://www.modelscope.cn/models/BAAI/bge-m3
 2. 或把模型放在任意位置，通过配置 `modelPath` 指向该目录；也可用环境变量
-   `MEMORY_MODEL_DIR` 指定。插件按「配置 → 本仓库 python/models/bge-m3」的顺序探测。
+   `MEMORY_MODEL_DIR` 指定。探测顺序：`modelPath` → `MEMORY_MODEL_DIR` → 本仓库 `python/models/bge-m3`。
 
-### 方案 B：Ollama（备选）
+### 方案 B：Ollama + GGUF（轻量）
 
-适合本机已经装了 Ollama、不想再下 2GB ONNX 权重的用户。配置 `provider: ollama`，
-后端走 `http://localhost:11434/api/embed`，模型名固定为 `bge-m3-gguf`。
+配置 `provider: ollama`，后端走 `http://localhost:11434/api/embed`，模型名固定为 `bge-m3-gguf`。
 
 1. 安装 Ollama：https://ollama.com/download
 2. 官方模型库里的 bge-m3：https://ollama.com/library/bge-m3
@@ -68,6 +70,12 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
    PARAMETER num_ctx 8192
    ```
    然后 `ollama create bge-m3-gguf -f Modelfile`。
+
+### 模型未就绪时
+
+`provider: onnx` 但未下载权重时，写记忆（`memory_add`）与检索（`memory_search`）会返回
+`MODEL_NOT_READY` 及上述修复指引；`status` 路由与只读管理操作（列表 / 删除 / 快照）仍可正常使用。
+插件详情页状态中的 `modelReady` 字段可用来确认 ONNX 权重是否就位。
 
 ## LLM 后端（自动回填用，二选一）
 

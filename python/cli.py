@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 # 自包含：核心引擎 memory_store.py 与 llm_client.py 都在本仓库 python/ 目录。
 sys.path.insert(0, str(HERE))
 
-from memory_store import MemoryStore, make_backend  # noqa: E402
+from memory_store import MemoryStore, make_backend, MODEL_DIR  # noqa: E402
 from llm_client import extract_facts, llm_judge, llm_merge  # noqa: E402
 
 DEFAULT_DB = Path(os.environ.get("MEMORY_DB_PATH", str(Path.home() / ".dsh" / "long-term-memory" / "memories.sqlite")))
@@ -561,6 +561,9 @@ def cmd_status(store, _args):
     return {
         "dbPath": str(DEFAULT_DB),
         "provider": os.environ.get("MEMORY_PROVIDER", "onnx"),
+        # 只读展示模型是否就绪（ONNX 检查本地权重文件；ollama 由用户另行启动服务，此处不探测）
+        "modelReady": (MODEL_DIR / "model.onnx").is_file()
+            if os.environ.get("MEMORY_PROVIDER", "onnx") == "onnx" else None,
         "count": store.count(),          # total：含 superseded 历史行
         "activeCount": store.active_count(),  # active：排除 superseded
         "hits": store.hit_stats(),       # 活跃记忆 hits：adopted / totalHits
@@ -609,7 +612,23 @@ def main():
         if not fn:
             raise ValueError("未知命令：" + command + "（可选 " + "/".join(COMMANDS) + "）")
         no_embedding = command in ("status", "list", "delete", "restore", "snapshots", "memory_used", "sweep", "rules_check", "rules_install")
-        store = build_store(need_embedding=not no_embedding)
+        try:
+            store = build_store(need_embedding=not no_embedding)
+        except Exception as exc:
+            # 模型加载失败单独给出可诊断提示，但不回显本机路径/URL/凭据。
+            # 凭据错误发生在 fn(store, args) 阶段，不会被这里误判。
+            if no_embedding:
+                raise
+            sys.stdout.write(json.dumps({
+                "code": "MODEL_NOT_READY",
+                "hint": (
+                    "embedding 模型未就绪：请下载 bge-m3 ONNX 权重到 python/models/bge-m3，"
+                    "或配置 modelPath / MEMORY_MODEL_DIR；也可配置 provider: ollama "
+                    "使用轻量 GGUF 模型（约 418MB）。"
+                ),
+                "reason": type(exc).__name__,
+            }, ensure_ascii=False))
+            sys.exit(2)
         try:
             result = fn(store, args)
         finally:

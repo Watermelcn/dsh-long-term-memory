@@ -170,6 +170,8 @@ async function callCli(ctx, config, command, args) {
     const keep = ["SystemRoot", "TEMP", "TMP", "PATH", "USERPROFILE", "HOMEPATH", "HOMEDRIVE", "ComSpec", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"];
     const env = {};
     for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
+    // 独立 CLI 与插件模式都支持 MEMORY_MODEL_DIR；配置 modelPath 优先于环境变量。
+    if (process.env.MEMORY_MODEL_DIR && !config.modelPath) env.MEMORY_MODEL_DIR = process.env.MEMORY_MODEL_DIR;
     env.MEMORY_DB_PATH = dbPath;
     env.MEMORY_PROVIDER = config.provider;
     env.MEMORY_MIN_SCORE = String(config.minScore);
@@ -235,6 +237,11 @@ async function callCli(ctx, config, command, args) {
     const text = stdout.trim();
     if (!text) throw new Error("CLI 无输出");
     const result = JSON.parse(text);
+    if (result.code === "MODEL_NOT_READY") {
+      const err = new Error(result.hint || "embedding 模型未就绪");
+      err.code = "MODEL_NOT_READY";
+      throw err;
+    }
     if (result.error) throw new Error(result.error);
     return result;
   } finally {
@@ -547,6 +554,7 @@ export function apply(ctx, config) {
                 rulesPath,
                 dbPath: result.dbPath,
                 provider: result.provider,
+                modelReady: result.modelReady ?? null,
                 count: result.count ?? 0,
                 activeCount: result.activeCount ?? result.count ?? 0,
                 hits: result.hits ?? { adopted: 0, totalHits: 0 },
