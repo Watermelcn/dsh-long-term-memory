@@ -1,6 +1,16 @@
 # 更新日志
 
-本文件由 standard-version 自动生成，请勿手工编辑。
+本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
+
+## [1.0.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v0.2.3...v1.0.0) (2026-12-22)
+
+### 🐛 修复
+
+* 1.0.0 发布前合规修复（密钥脱敏、并发与 TTL、鉴权与发布清单） ([e681775](https://github.com/Watermelcn/dsh-long-term-memory/commit/e681775d86fe9d56f2999649212e185ef63ce701))
+
+### 🔧 杂项
+
+* 发版工具切至 commit-and-tag-version ([0170251](https://github.com/Watermelcn/dsh-long-term-memory/commit/0170251932bc62c62b6a7725299d8888dd26b9c0))
 
 ### [0.2.3](https://github.com/Watermelcn/dsh-long-term-memory/compare/v0.2.2...v0.2.3) (2026-12-20)
 
