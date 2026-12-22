@@ -2,6 +2,17 @@
 
 本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
 
+## [1.0.1](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.0.0...v1.0.1) (2026-12-22)
+
+### 🐛 修复
+
+* 公开仓库合规与隐私加固，避免陌生用户崩溃与凭据回显 ([0dd05b1](https://github.com/Watermelcn/dsh-long-term-memory/commit/0dd05b1e4cc5c7b8c27eaeb6efbf1b446e52438f))
+* 模型缺失时给出可诊断提示并呈现轻量模型选项 ([2a5ad2f](https://github.com/Watermelcn/dsh-long-term-memory/commit/2a5ad2fa30a573955faf63ec3e4da5b724d2edcc))
+
+### 📝 文档
+
+* 同步 CHANGELOG 中历史重写后的提交链接 ([71e2672](https://github.com/Watermelcn/dsh-long-term-memory/commit/71e26725dc1666060f2cfc6cafe429f9ef1d4c8d))
+
 ## [1.0.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v0.2.3...v1.0.0) (2026-12-22)
 
 ### 🐛 修复
