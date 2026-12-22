@@ -11,8 +11,9 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 
 ## 快速开始
 
-1. **安装 bundle**：克隆本仓库，在 DSH 插件页用 `plugin_manager install_bundle` 指向本目录
-   （本仓库通过 GitHub 分发，未发布到 npm）。
+1. **安装 bundle**：在 DSH「插件 → 插件市场」搜索 `Watermelcn/dsh-long-term-memory` 一键安装；
+   或在终端执行 `dsh plugin --profile web add github:Watermelcn/dsh-long-term-memory`
+   （Desktop 版请走插件市场安装；本仓库仅通过 GitHub 分发，未发布到 npm）。
 2. **装使用规则（必做）**：插件详情页点「安装 / 更新规则」，把 `memory_search` 引导写入
    `~/.dsh/AGENTS.md` —— 不装规则，agent 不会主动检索，功能等于无效。
 3. **准备依赖与模型**：
