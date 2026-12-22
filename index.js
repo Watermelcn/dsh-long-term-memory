@@ -182,6 +182,20 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_LLM_API_FORMAT = String(config.llmApiFormat ?? "openai");
     env.MEMORY_LLM_API_KEY_ENV = String(config.apiKeyEnv ?? "");
     env.MEMORY_LLM_API_KEY_CRED = String(config.apiKeyCred ?? "");
+    // 阶段49：宿主侧解析密钥并只经子进程 env 传递，不写配置/命令/日志。
+    // 优先环境变量引用，其次 ~/.dsh/.credentials.yaml 中的凭据键名。
+    const keyEnvName = String(config.apiKeyEnv ?? "").trim();
+    const credKeyName = String(config.apiKeyCred ?? "").trim();
+    let resolvedKey = keyEnvName ? process.env[keyEnvName] : "";
+    if (!resolvedKey && credKeyName) {
+      try {
+        const credText = readFileSync(join(home, ".dsh", ".credentials.yaml"), "utf8");
+        const escaped = credKeyName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const m = credText.match(new RegExp("^\\s*" + escaped + "\\s*:\\s*[\"']?([^\"'\\s#]+)", "m"));
+        if (m) resolvedKey = m[1];
+      } catch { /* 凭据文件缺失时交给 Python 侧报错 */ }
+    }
+    if (resolvedKey) env.MEMORY_LLM_API_KEY = resolvedKey;
     if (config.llmBackend === "host") {
       const port = ctx.webServer?.listenedPort ?? ctx.webServer?.server?.address?.()?.port;
       if (port) env.MEMORY_LLM_BRIDGE_URL = `http://127.0.0.1:${port}${LLM_ROUTE}`;
@@ -200,15 +214,17 @@ async function callCli(ctx, config, command, args) {
       // 诊断日志：写到临时目录，读完即可删；工具返回值里 stderr 常被吞。
       try {
         const diag = join(tmpdir(), "dsh-memory-error.log");
+        const scrub = (s) => String(s ?? "")
+          .replace(/https?:\/\/[^\s"'<>]+/g, "[URL]")
+          .replace(/(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[^\s"']+)/g, "[REDACTED]");
         const info = [
           "cmd=" + cliCommand,
           "code=" + err.code,
           "signal=" + err.signal,
           "killed=" + err.killed,
-          "stdout=" + JSON.stringify(err.stdout),
-          "stderr=" + JSON.stringify(err.stderr),
-          "message=" + String(err.message),
-          "env=" + JSON.stringify(env),
+          "stdout=" + JSON.stringify(scrub(err.stdout)),
+          "stderr=" + JSON.stringify(scrub(err.stderr)),
+          "message=" + scrub(err.message),
           "",
         ].join("\n");
         writeFileSync(diag, info, "utf8");
@@ -328,6 +344,16 @@ const toolDefs = [
   },
 ];
 
+/** 阶段49：宿主 output schema 校验器不接受 type 数组与 null 值；warning 为 null 时移除字段。 */
+export function sanitizeToolResult(result) {
+  if (result && typeof result === "object" && result.warning === null) {
+    const copy = { ...result };
+    delete copy.warning;
+    return copy;
+  }
+  return result;
+}
+
 export function apply(ctx, config) {
   const current = () => configOf(config);
   const log = (msg) => ctx.logger?.info?.("[long-term-memory] " + msg);
@@ -353,15 +379,7 @@ export function apply(ctx, config) {
           }
           try {
             const result = await callCli(ctx, cfg, def.name, payload);
-            // 阶段42 的 warning 通常为 null：宿主 schema 不支持 type 数组，
-            // 且 additionalProperties:false 下 null 不能用 string 校验通过。
-            // 无告警时移除该字段，有告警时保留 string 值。
-            if (result && typeof result === "object" && result.warning === null) {
-              const copy = { ...result };
-              delete copy.warning;
-              return copy;
-            }
-            return result;
+            return sanitizeToolResult(result);
           } catch (error) {
             const stderr = error?.stderr ? " | stderr: " + String(error.stderr).slice(0, 800) : "";
             return { error: String(error?.message ?? error) + stderr };
@@ -502,7 +520,11 @@ export function apply(ctx, config) {
       if (!origin) return true; // Node 子进程等无 Origin 的本地调用
       try {
         const u = new URL(origin);
-        return u.hostname === "127.0.0.1" || u.hostname === "localhost";
+        if (u.protocol !== "http:") return false;
+        if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") return false;
+        const port = ctx.webServer?.listenedPort ?? ctx.webServer?.server?.address?.()?.port;
+        if (port && Number(u.port || 80) !== Number(port)) return false;
+        return true;
       } catch { return false; }
     };
 

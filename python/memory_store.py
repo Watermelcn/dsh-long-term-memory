@@ -35,11 +35,13 @@ DIM = 1024
 #   永久 strong（hits=3 且 expires_at IS NULL）无 TTL，不衰减，计永久上限。
 EVIDENCE_TTL_SECONDS = 15 * 24 * 3600    # weak 记忆 15 天未召回 → hits-1
 STALE_TTL_SECONDS = 60 * 24 * 3600       # 过时/降级 strong 60 天未召回 → hits-1
+SNAPSHOT_TTL_SECONDS = 60 * 24 * 3600    # 快照与 superseded 历史行 60 天后清理（UTC）
 STRONG_HITS = 3                          # 召回并采纳（memory_used）或再次提及 +1 到此即永久
 MAX_ACTIVE_MEMORIES = 1000               # 软上限：只告警，不自动删除（避免误删）
 PERMANENT_LIMIT_DEFAULT = 30             # 永久记忆上限（可配 30/50/100）
 PERMANENT_WARN_OFFSET = 5                # 距上限 N 条起提醒手动清理
 PERMANENT_LIMITS = (30, 50, 100)         # 允许的档位
+DEFAULT_USER_ID = "default"              # 单用户本地插件的固定归属；严格按此过滤，禁止 NULL 通配
 
 Judge = Callable[[str, str], str]  # 返回 same/merge/different/contradiction/outdated
 
@@ -123,6 +125,7 @@ class AddResult:
     id: str
     similarity: float
     detail: str = ""
+    warning: str = ""
 
 
 @dataclass
@@ -162,7 +165,7 @@ class MemoryStore:
                                 else PERMANENT_LIMIT_DEFAULT)
         self.similar_threshold = similar_threshold
         self.fuzzy_low = fuzzy_low
-        self.snapshot_count = snapshot_count
+        self.snapshot_count = max(1, int(snapshot_count or 20))
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
         # 阶段47：并发原子性——多进程（autoIngest / sweep / 手动删改）抢同一 SQLite 时，
@@ -190,7 +193,6 @@ class MemoryStore:
               evidence TEXT NOT NULL DEFAULT 'weak',
               hits INTEGER NOT NULL DEFAULT 0,
               expires_at INTEGER,
-              source_session TEXT,
               last_used_at INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_scope
@@ -206,6 +208,23 @@ class MemoryStore:
               value TEXT NOT NULL
             );
             """
+        )
+        self.conn.commit()
+        # 阶段49：存量 scope_user_id 为 NULL 的旧记忆一次性幂等归属到默认账号，
+        # 之后所有查询严格按 scope_user_id = ? 过滤，杜绝跨账号 NULL 通配命中。
+        self.conn.execute(
+            "UPDATE memories SET scope_user_id=? WHERE scope_user_id IS NULL",
+            (DEFAULT_USER_ID,),
+        )
+        # 阶段49：存量隐私字段一次性脱敏清空（会话 id 不落盘），新库不再建该列。
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(memories)")}
+        if "source_session" in cols:
+            self.conn.execute(
+                "UPDATE memories SET source_session=NULL WHERE source_session IS NOT NULL"
+            )
+        self.conn.execute(
+            "UPDATE memories SET metadata=json_remove(metadata,'$.session') "
+            "WHERE metadata IS NOT NULL AND json_type(metadata,'$.session') IS NOT NULL"
         )
         self.conn.commit()
         self._migrate_evidence()
@@ -228,7 +247,6 @@ class MemoryStore:
             ("evidence", "ALTER TABLE memories ADD COLUMN evidence TEXT NOT NULL DEFAULT 'weak'"),
             ("hits", "ALTER TABLE memories ADD COLUMN hits INTEGER NOT NULL DEFAULT 0"),
             ("expires_at", "ALTER TABLE memories ADD COLUMN expires_at INTEGER"),
-            ("source_session", "ALTER TABLE memories ADD COLUMN source_session TEXT"),
             ("last_used_at", "ALTER TABLE memories ADD COLUMN last_used_at INTEGER"),
         ):
             if name not in cols:
@@ -276,6 +294,11 @@ class MemoryStore:
             "DELETE FROM snapshots WHERE id NOT IN "
             "(SELECT id FROM snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?)",
             (self.snapshot_count,),
+        )
+        # M5：快照同为落盘实体，超过 60 天保留期即清理，与文档口径一致。
+        self.conn.execute(
+            "DELETE FROM snapshots WHERE created_at <= ?",
+            (int(time.time()) - SNAPSHOT_TTL_SECONDS,),
         )
 
     def restore(self, snapshot_id: str, confirm: bool = False) -> dict:
@@ -327,24 +350,42 @@ class MemoryStore:
                 if not isinstance(emb, (bytes, bytearray)):
                     skipped.append({"id": mid, "reason": "bad-embedding"})
                     continue
+                if len(emb) != DIM * 4:
+                    skipped.append({"id": mid, "reason": "bad-embedding-dim"})
+                    continue
+                # M4：逐字段类型校验，防止损坏快照把回滚后的库写成脏数据。
+                content = item.get("content")
+                kind = item.get("kind")
+                metadata_val = item.get("metadata")
+                int_fields = ("created_at", "updated_at", "last_accessed",
+                              "hits", "expires_at", "last_used_at")
+                bad_ints = any(
+                    item.get(f) is not None and (isinstance(item.get(f), bool)
+                                                 or not isinstance(item.get(f), int))
+                    for f in int_fields
+                )
+                if (not isinstance(content, str) or not isinstance(kind, str)
+                        or (metadata_val is not None and not isinstance(metadata_val, str))
+                        or bad_ints):
+                    skipped.append({"id": mid, "reason": "bad-fields"})
+                    continue
                 self.conn.execute(
                     "INSERT OR REPLACE INTO memories("
                     "id, content, embedding, kind, scope_user_id, scope_agent_id, "
-                    "scope_run_id, created_at, updated_at, last_accessed, "
-                    "superseded_by, metadata, evidence, hits, expires_at, "
-                    "source_session, last_used_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "scope_run_id, created_at, updated_at, superseded_by, "
+                    "metadata, evidence, hits, expires_at, last_used_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
-                        mid, item.get("content") or "", bytes(emb),
-                        item.get("kind") or "profile_fact",
-                        item.get("scope_user_id"), item.get("scope_agent_id"),
+                        mid, content, bytes(emb), kind,
+                        item.get("scope_user_id") or DEFAULT_USER_ID,
+                        item.get("scope_agent_id"),
                         item.get("scope_run_id"),
                         item.get("created_at") or int(time.time()),
                         item.get("updated_at") or int(time.time()),
-                        item.get("last_accessed"), item.get("superseded_by"),
-                        item.get("metadata"), item.get("evidence") or "weak",
+                        item.get("superseded_by"), metadata_val,
+                        item.get("evidence") if item.get("evidence") in ("weak", "strong") else "weak",
                         item.get("hits") or 0, item.get("expires_at"),
-                        item.get("source_session"), item.get("last_used_at"),
+                        item.get("last_used_at"),
                     ),
                 )
                 restored.append(mid)
@@ -380,22 +421,27 @@ class MemoryStore:
     def _nearest(
         self, query_vec: np.ndarray, user_id, agent_id, run_id, top_k: int = 3
     ):
-        """同 scope 内的 top-k（全局记忆 scope=NULL 对所有人可见）。"""
+        """同 scope 内的 top-k（严格按 scope_user_id 过滤，禁止 NULL 通配跨账号命中）。"""
+        user_id = user_id or DEFAULT_USER_ID
         rows = self.conn.execute(
             """SELECT id, content, embedding FROM memories
                WHERE superseded_by IS NULL
-                 AND (scope_user_id  IS NULL OR scope_user_id  = ?)
+                 AND scope_user_id = ?
                  AND (scope_agent_id IS NULL OR scope_agent_id = ?)
                  AND (scope_run_id   IS NULL OR scope_run_id   = ?)""",
             (user_id, agent_id, run_id),
         ).fetchall()
         if not rows:
             return []
-        ids = [r["id"] for r in rows]
-        contents = [r["content"] for r in rows]
-        matrix = np.vstack(
-            [np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]
-        )
+        # M4：单条坏 embedding 隔离，不让全库检索崩掉。
+        valid = [(r["id"], r["content"], r["embedding"]) for r in rows
+                 if isinstance(r["embedding"], (bytes, bytearray))
+                 and len(r["embedding"]) == DIM * 4]
+        if not valid:
+            return []
+        ids = [x[0] for x in valid]
+        contents = [x[1] for x in valid]
+        matrix = np.vstack([np.frombuffer(x[2], dtype=np.float32) for x in valid])
         if matrix.shape[1] != query_vec.shape[0]:
             raise ValueError(
                 f"维度不匹配：库内 {matrix.shape[1]} 维，查询 {query_vec.shape[0]} 维"
@@ -419,138 +465,132 @@ class MemoryStore:
         content = content.strip()
         if not content:
             raise ValueError("content 不能为空")
+        user_id = user_id or DEFAULT_USER_ID
+        now = int(time.time())
         vec = self.backend.embed([content])[0]
         new_id = self._new_id()
-        now = int(time.time())
 
+        # 阶段49：锁外完成候选读取与 LLM 判定（judge/merger 是网络请求），
+        # 不持写锁，避免 busy_timeout=5000 下其他写入者超时；锁内只做复核与落盘。
+        plan = None
         for old_id, old_content, sim in self._nearest(
             vec, user_id, agent_id, run_id, top_k=3
         ):
             if sim > self.similar_threshold:
-                # 高相似 = 再次提及：hits+1、刷新 TTL（阶段18）；strong 不再计数。
-                self.touch(old_id, now=now)
-                return AddResult("duplicate", old_id, sim, "高相似，计一次再提及")
-
+                plan = ("duplicate", old_id, sim, "高相似，计一次再提及")
+                break
             if sim >= self.fuzzy_low:
                 verdict = self.judge(content, old_content)
                 if verdict == "same":
-                    # LLM 判同义改写 = 再次提及，同样计一次证据
-                    self.touch(old_id, now=now)
-                    return AddResult("duplicate", old_id, sim, "LLM 判定同义改写，计一次再提及")
+                    plan = ("duplicate", old_id, sim, "LLM 判定同义改写，计一次再提及")
+                    break
                 if verdict == "merge" and self.merger:
-                    # 阶段30：同一事实的详略两版 → 融合成一条（信息不丢），
-                    # 旧条 superseded_by 新条，新条内容为融合文本并重新算 embedding。
                     merged = str(self.merger(content, old_content) or "").strip()
                     if merged and merged not in (content, old_content):
-                        old_row = self.conn.execute(
-                            "SELECT * FROM memories WHERE id=?", (old_id,)
-                        ).fetchone()
-                        if old_row:
-                            self._snapshot("merge", [old_row])
-                        vec = self.backend.embed([merged])[0]
+                        new_vec = self.backend.embed([merged])[0]
+                        plan = ("merge", old_id, sim, merged, new_vec)
+                        break
+                if verdict == "outdated":
+                    plan = ("outdated", old_id, sim)
+                    break
+                if verdict == "contradiction":
+                    plan = ("contradiction", old_id, sim)
+                    break
+
+        action, result_id, sim, detail, warning = "added", new_id, 0.0, "", None
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if plan is not None:
+                kind_plan, old_id, sim = plan[0], plan[1], plan[2]
+                old_row = self.conn.execute(
+                    "SELECT * FROM memories WHERE id=? AND superseded_by IS NULL "
+                    "AND scope_user_id=?", (old_id, user_id),
+                ).fetchone()
+                if old_row:
+                    if kind_plan == "duplicate":
+                        self.touch(old_id, now=now, commit=False)
+                        action, result_id, detail = "duplicate", old_id, plan[3]
+                    elif kind_plan == "merge":
+                        merged, new_vec = plan[3], plan[4]
+                        self._snapshot("merge", [old_row])
                         self.conn.execute(
                             "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
                             (new_id, now, old_id),
                         )
-                        self.conn.execute(
-                            "UPDATE memories SET superseded_by=? WHERE id=?",
-                            (new_id, new_id),
-                        )
-                        self._insert(
-                            new_id, merged, vec, kind, user_id, agent_id, run_id, now, metadata
-                        )
-                        self.conn.commit()
-                        return AddResult(
-                            "merged", new_id, sim, f"融合旧条 {old_id} 的详略两版为一"
-                        )
-                    # 融合失败保守当 different，继续检查其它候选
-                if verdict == "outdated":
-                    # 阶段42：新事实明确推翻旧条 → 旧条保留但标记过时、进入 60 天衰减；
-                    # 不 supersede、不删除（用户 m03162：过时 strong 保留，人工入口自己删）。
-                    old_row = self.conn.execute(
-                        "SELECT * FROM memories WHERE id=?", (old_id,)
-                    ).fetchone()
-                    if old_row:
+                        self._insert(new_id, merged, new_vec, kind, user_id, agent_id, run_id, now, metadata)
+                        action, result_id = "merged", new_id
+                        detail = f"融合旧条 {old_id} 的详略两版为一"
+                    elif kind_plan == "outdated":
                         self._snapshot("outdated", [old_row])
-                    self.conn.execute(
-                        "UPDATE memories SET metadata=json_set(COALESCE(metadata,'{}'),"
-                        "'$.outdated_by', ?, '$.outdated_at', ?), "
-                        "expires_at=?, updated_at=? WHERE id=?",
-                        (new_id, now, now + STALE_TTL_SECONDS, now, old_id),
-                    )
-                    self.conn.commit()
-                    self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata,
-                                 strong=strong)
-                    self.conn.commit()
-                    return AddResult(
-                        "outdated", new_id, sim,
-                        f"旧条 {old_id} 已过时并设 60 天衰减，新事实另存",
-                    )
-                if verdict == "contradiction":
-                    # 矛盾：保留较新，标记旧条被取代；变更前写快照
-                    old_row = self.conn.execute(
-                        "SELECT * FROM memories WHERE id=?", (old_id,)
-                    ).fetchone()
-                    self._snapshot("contradiction", [old_row])
-                    self.conn.execute(
-                        "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
-                        (new_id, now, old_id),
-                    )
-                    self.conn.execute(
-                        "UPDATE memories SET superseded_by=? WHERE id=?",
-                        (new_id, new_id),
-                    )
-                    self._insert(
-                        new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata
-                    )
-                    self.conn.commit()
-                    return AddResult(
-                        "contradiction",
-                        new_id,
-                        sim,
-                        f"矛盾：旧条 {old_id} 已标记 superseded_by",
-                    )
-                # "different"：继续检查其他候选
+                        self.conn.execute(
+                            "UPDATE memories SET metadata=json_set(COALESCE(metadata,'{}'),"
+                            "'$.outdated_by', ?, '$.outdated_at', ?), "
+                            "expires_at=?, updated_at=? WHERE id=?",
+                            (new_id, now, now + STALE_TTL_SECONDS, now, old_id),
+                        )
+                        self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now,
+                                     metadata, strong=strong)
+                        action, result_id = "outdated", new_id
+                        detail = f"旧条 {old_id} 已过时并设 60 天衰减，新事实另存"
+                    elif kind_plan == "contradiction":
+                        self._snapshot("contradiction", [old_row])
+                        self.conn.execute(
+                            "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                            (new_id, now, old_id),
+                        )
+                        self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata)
+                        action, result_id = "contradiction", new_id
+                        detail = f"矛盾：旧条 {old_id} 已标记 superseded_by"
+            if action == "added":
+                self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now,
+                             metadata, strong=strong)
+            if strong and action in ("added", "outdated"):
+                warning = self._check_permanent_limit(now, result_id)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return AddResult(action, result_id, sim, detail, warning or "")
 
-        self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now, metadata,
-                     strong=strong)
-        self.conn.commit()
-        return AddResult("added", new_id, 0.0)
+    # metadata 只收本端计算字段，拒绝透传浏览器/agent 传入的 uid/昵称/会话 id/URL/token
+    _META_ALLOWED = frozenset({
+        "source", "timestamp", "updated_at", "evidence_reason",
+        "demoted_reason", "outdated_by", "outdated_at",
+    })
 
     def _insert(self, nid, content, vec, kind, uid, aid, rid, now, metadata, strong=False):
-        meta = dict(metadata or {})
+        meta = {k: v for k, v in (metadata or {}).items()
+                if isinstance(k, str) and k in self._META_ALLOWED}
         # metadata 内嵌可读时间戳镜像，便于导出/审计时不查列也能看到时间
         meta.setdefault("timestamp", now)
         meta.setdefault("updated_at", now)
-        # 阶段18：session 来源单独存列（TTL/审计用），hits 首次=0，14 天有效期。
         # 阶段37：显式「记住 X」由调用方 strong=True 直接落为永久记忆（带理由留痕），
         # 不经过 hits 累计，与用户意图绑定而非抽取推断。
-        session = meta.get("session")
         if strong:
             meta.setdefault("evidence_reason", "explicit-user-instruction")
         self.conn.execute(
             """INSERT INTO memories(
                  id, content, embedding, kind, scope_user_id, scope_agent_id,
                  scope_run_id, created_at, updated_at, metadata,
-                 evidence, hits, expires_at, source_session)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 evidence, hits, expires_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 nid,
                 content,
                 vec.astype(np.float32).tobytes(),
                 kind,
-                uid,
+                uid or DEFAULT_USER_ID,
                 aid,
                 rid,
                 now,
                 now,
                 json.dumps(meta, ensure_ascii=False),
                 "strong" if strong else "weak", 0,
-                None if strong else now + EVIDENCE_TTL_SECONDS, session,
+                None if strong else now + EVIDENCE_TTL_SECONDS,
             ),
         )
 
-    def touch(self, mid: str, now: int = None):
+    def touch(self, mid: str, now: int = None, commit: bool = True):
         """阶段42：一次"被采纳"的证据计数。hits+1、刷新 TTL；满 3 次转 strong（永久）。
 
         只有两种调用来源：（a）memory_used 回执（agent 明确采纳）；
@@ -561,13 +601,27 @@ class MemoryStore:
         """
         if now is None:
             now = int(time.time())
-        row = self.conn.execute(
-            "SELECT evidence, hits, expires_at FROM memories WHERE id=?", (mid,)
-        ).fetchone()
-        if not row:
-            return None
-        if row["evidence"] == "strong" and row["expires_at"] is None:
-            return None  # 永久 strong 幂等
+        if commit:
+            self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.conn.execute(
+                "SELECT evidence, hits, expires_at FROM memories WHERE id=?", (mid,)
+            ).fetchone()
+            if not row or (row["evidence"] == "strong" and row["expires_at"] is None):
+                if commit:
+                    self.conn.rollback()
+                return None  # 永久 strong 幂等或不存在
+            result = self._apply_touch(mid, row, now)
+            if commit:
+                self.conn.commit()
+            return result
+        except Exception:
+            if commit:
+                self.conn.rollback()
+            raise
+
+    def _apply_touch(self, mid: str, row, now: int):
+        """在已持有写锁的事务内执行一次 hits+1 与 TTL 刷新。"""
         hits = (row["hits"] or 0) + 1
         if hits >= STRONG_HITS:
             # 只有非 strong 的普通升级路径才转永久；过时的 strong 再次采纳不复活为永久。
@@ -579,19 +633,18 @@ class MemoryStore:
                 )
                 expires = None
             else:
+                expires = now + STALE_TTL_SECONDS
                 self.conn.execute(
                     "UPDATE memories SET hits=?, expires_at=?, last_used_at=?, updated_at=? WHERE id=?",
-                    (hits, now + STALE_TTL_SECONDS, now, now, mid),
+                    (hits, expires, now, now, mid),
                 )
-                expires = now + STALE_TTL_SECONDS
         else:
             ttl = STALE_TTL_SECONDS if row["evidence"] == "strong" else EVIDENCE_TTL_SECONDS
+            expires = now + ttl
             self.conn.execute(
                 "UPDATE memories SET hits=?, expires_at=?, last_used_at=?, updated_at=? WHERE id=?",
-                (hits, now + ttl, now, now, mid),
+                (hits, expires, now, now, mid),
             )
-            expires = now + ttl
-        self.conn.commit()
         return {"id": mid, "hits": hits,
                 "evidence": "strong" if hits >= STRONG_HITS or row["evidence"] == "strong" else "weak",
                 "expires_at": expires}
@@ -618,25 +671,21 @@ class MemoryStore:
                     f"（当前上限 {self.permanent_limit}，剩余 {remaining} 条）")
         return None
 
-    def _check_permanent_limit(self, now: int) -> Optional[str]:
-        """新写入 permanent 超限时：把新条降级为带 TTL 的 strong，不删任何旧记忆。
+    def _check_permanent_limit(self, now: int, new_id: str) -> Optional[str]:
+        """新写入 permanent 超限时：只把本次新条降级为带 TTL 的 strong，不删旧记忆。
 
-        返回警告文案（供 cmd_add 回执），未超限返回 None。
+        必须在 add() 的写事务内调用，返回警告文案；未超限返回 None。
         """
-        if self.permanent_count() < self.permanent_limit:
+        # _insert 已执行，count 含本次新条：<= 上限才不降级（避免差一错误把第 limit 条降级）
+        if self.permanent_count() <= self.permanent_limit:
             return self.permanent_warning()
         # 超限：新条降级为 60 天 TTL 的 strong（仍在库、可检索、会衰减）
-        latest = self.conn.execute(
-            "SELECT id FROM memories WHERE superseded_by IS NULL "
-            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
-        ).fetchone()
-        if latest:
-            self.conn.execute(
-                "UPDATE memories SET evidence='strong', expires_at=?, "
-                "metadata=json_set(COALESCE(metadata,'{}'),'$.demoted_reason','permanent-limit') "
-                "WHERE id=?",
-                (now + STALE_TTL_SECONDS, latest["id"]),
-            )
+        self.conn.execute(
+            "UPDATE memories SET evidence='strong', expires_at=?, "
+            "metadata=json_set(COALESCE(metadata,'{}'),'$.demoted_reason','permanent-limit') "
+            "WHERE id=?",
+            (now + STALE_TTL_SECONDS, new_id),
+        )
         return (f"永久记忆已达上限 {self.permanent_limit}，新记忆已降级为 60 天 TTL 的 strong "
                 "（不删除任何旧记忆）。请前往记忆管理后台手动清理不需要的记忆。")
 
@@ -675,6 +724,14 @@ class MemoryStore:
                     )
                     decayed.append({"id": r["id"], "hits": hits, "evidence": r["evidence"]})
 
+            # M5：快照与 superseded 历史行同样受 60 天保留期约束（UTC 日历秒）
+            cutoff = now - SNAPSHOT_TTL_SECONDS
+            self.conn.execute(
+                "DELETE FROM memories WHERE superseded_by IS NOT NULL "
+                "AND COALESCE(updated_at, created_at) <= ?", (cutoff,)
+            )
+            self.conn.execute("DELETE FROM snapshots WHERE created_at <= ?", (cutoff,))
+
             total = self.conn.execute(
                 "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL"
             ).fetchone()[0]
@@ -702,39 +759,36 @@ class MemoryStore:
         agent_id: Optional[str] = None,
         run_id: Optional[str] = None,
     ) -> list[Hit]:
+        user_id = user_id or DEFAULT_USER_ID
         q = self.backend.embed([query])[0]
         rows = self.conn.execute(
             """SELECT id, content, embedding, kind, created_at, updated_at
                FROM memories
                WHERE superseded_by IS NULL
-                 AND (scope_user_id  IS NULL OR scope_user_id  = ?)
+                 AND scope_user_id = ?
                  AND (scope_agent_id IS NULL OR scope_agent_id = ?)
                  AND (scope_run_id   IS NULL OR scope_run_id   = ?)""",
             (user_id, agent_id, run_id),
         ).fetchall()
         if not rows:
             return []
-        matrix = np.vstack(
-            [np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]
-        )
+        # M4：单条坏 embedding 隔离；S5：读接口纯读，不写 last_accessed。
+        valid = [(r["id"], r["content"], r["embedding"], r["kind"],
+                  r["created_at"], r["updated_at"]) for r in rows
+                 if isinstance(r["embedding"], (bytes, bytearray))
+                 and len(r["embedding"]) == DIM * 4]
+        if not valid:
+            return []
+        matrix = np.vstack([np.frombuffer(x[2], dtype=np.float32) for x in valid])
         scores = matrix @ q
-        now = int(time.time())
         order = np.argsort(-scores)[:top_k]
         hits = []
         for i in order:
             score = float(scores[i])
             if score < min_score:
                 continue
-            r = rows[i]
-            hits.append(
-                Hit(
-                    r["id"], r["content"], score, r["kind"], r["created_at"], r["updated_at"]
-                )
-            )
-            self.conn.execute(
-                "UPDATE memories SET last_accessed=? WHERE id=?", (now, r["id"])
-            )
-        self.conn.commit()
+            x = valid[i]
+            hits.append(Hit(x[0], x[1], score, x[3], x[4], x[5]))
         return hits
 
     # ---- 维护 ------------------------------------------------------------
@@ -755,20 +809,32 @@ class MemoryStore:
             raise
 
     def update(self, mid: str, content: str) -> bool:
-        row = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
-        if not row:
-            return False
+        # 锁外算 embedding，锁内复核+快照+更新，全程单事务
         vec = self.backend.embed([content])[0]
-        now = int(time.time())
-        self._snapshot("update", [row])
-        meta = json.loads(row["metadata"] or "{}")
-        meta["updated_at"] = now
-        self.conn.execute(
-            "UPDATE memories SET content=?, embedding=?, updated_at=?, metadata=? WHERE id=?",
-            (content, vec.astype(np.float32).tobytes(), now, json.dumps(meta, ensure_ascii=False), mid),
-        )
-        self.conn.commit()
-        return True
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+            if not row:
+                self.conn.rollback()
+                return False
+            now = int(time.time())
+            self._snapshot("update", [row])
+            try:
+                meta = json.loads(row["metadata"] or "{}")
+                if not isinstance(meta, dict):
+                    meta = {}
+            except (ValueError, TypeError):
+                meta = {}
+            meta["updated_at"] = now
+            self.conn.execute(
+                "UPDATE memories SET content=?, embedding=?, updated_at=?, metadata=? WHERE id=?",
+                (content, vec.astype(np.float32).tobytes(), now, json.dumps(meta, ensure_ascii=False), mid),
+            )
+            self.conn.commit()
+            return True
+        except Exception:
+            self.conn.rollback()
+            raise
 
     # ---- checkpoint watermark -------------------------------------------
     def get_state(self, key: str, default=None):

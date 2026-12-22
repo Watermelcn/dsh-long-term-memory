@@ -17,7 +17,7 @@
     "cordis.patch.yml",
     "AGENTS-SNIPPET.md",
     "locale/*.json",
-    "docs",
+    "docs/DETAIL.md",
     "python/*.py",
     "icon.svg",
     "README.md"

@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -29,8 +30,8 @@ from memory_store import MemoryStore, make_backend  # noqa: E402
 from llm_client import extract_facts, llm_judge, llm_merge  # noqa: E402
 
 DEFAULT_DB = Path(os.environ.get("MEMORY_DB_PATH", str(Path.home() / ".dsh" / "long-term-memory" / "memories.sqlite")))
-# 增量 watermark 状态文件（与 DB 同目录）
-STATE_FILE = DEFAULT_DB.parent / "ingest_state.json"
+# 增量 watermark 状态文件（与 checkpoint.js 同口径，不再另起 ingest_state.json）
+STATE_FILE = DEFAULT_DB.parent / "checkpoint_state.json"
 
 
 def _load_state():
@@ -40,9 +41,20 @@ def _load_state():
         return {}
 
 
-def _save_state(state):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_SECRET_RE = re.compile(r"(?i)(sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|token[\"'\s:=]+[A-Za-z0-9_-]{8,})")
+
+
+def _safe_error(exc: Exception) -> str:
+    """统一错误回执：绝不把请求 URL、token 或 API key 回显进 stdout/会话日志。"""
+    text = str(exc)
+    if (_SECRET_RE.search(text) or _URL_RE.search(text)
+            or "MEMORY_LLM_BRIDGE_TOKEN" in text or "x-api-key" in text.lower()
+            or "authorization" in text.lower()):
+        return "外部服务调用失败（错误详情已脱敏）"
+    if isinstance(exc, (ValueError, KeyError, FileNotFoundError)):
+        return text[:200]
+    return "命令执行失败：" + type(exc).__name__
 
 
 class _NoopBackend:
@@ -59,9 +71,17 @@ def build_store(need_embedding=True):
     backend = make_backend(provider) if need_embedding else _NoopBackend()
     # 去重阈值可由宿主经环境变量覆盖；阶段33 起默认 0.85 自动合并 /
     # 0.75 进入 LLM 判定带（judge 新增 merge 判定，融合详略两版）。
-    similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.85"))
-    fuzzy_low = float(os.environ.get("MEMORY_FUZZY_LOW", "0.75"))
-    permanent_limit = int(os.environ.get("MEMORY_PERMANENT_LIMIT", "30"))
+    try:
+        similar_threshold = float(os.environ.get("MEMORY_SIMILAR_THRESHOLD", "0.85"))
+        fuzzy_low = float(os.environ.get("MEMORY_FUZZY_LOW", "0.75"))
+    except ValueError:
+        similar_threshold, fuzzy_low = 0.85, 0.75
+    if not (0 <= fuzzy_low <= similar_threshold <= 1):
+        similar_threshold, fuzzy_low = 0.85, 0.75
+    try:
+        permanent_limit = int(os.environ.get("MEMORY_PERMANENT_LIMIT", "30"))
+    except ValueError:
+        permanent_limit = 30
     return MemoryStore(
         DEFAULT_DB,
         backend=backend,
@@ -95,17 +115,12 @@ def cmd_add(store, args):
     ev = store.conn.execute(
         "SELECT evidence, hits FROM memories WHERE id=?", (r.id,)
     ).fetchone()
-    # 阶段42：新增永久记忆后检查上限：剩余≤5 提醒；已满则新条已降级并告警。
-    warning = None
-    if r.action in ("added", "outdated") and ev and ev["evidence"] == "strong" \
-            and (ev["hits"] or 0) == 0:
-        warning = store._check_permanent_limit(int(time.time()))
     return {
         "action": r.action, "id": r.id,
         "similarity": round(r.similarity, 4), "detail": r.detail,
         "evidence": (ev["evidence"] if ev else None),
         "hits": (ev["hits"] if ev else None),
-        "warning": warning,
+        "warning": r.warning or None,
     }
 
 
@@ -116,7 +131,10 @@ def cmd_search(store, args):
             min_score = float(args["min_score"])
         except (TypeError, ValueError):
             pass
-    top_k = max(1, min(20, int(args.get("top_k") or 5)))
+    try:
+        top_k = max(1, min(20, int(args.get("top_k") or 5)))
+    except (TypeError, ValueError):
+        top_k = 5
     hits = store.search(
         _text(args.get("query")),
         top_k=top_k,
@@ -186,10 +204,17 @@ def cmd_memory_used(store, args):
     ids = [x for x in ids if x]
     if not ids:
         return {"ok": False, "error": "memory_used 需要合法的 ids（本轮回答实际引用/转述了的记忆 id 数组）"}
+    # 阶段49：批量回执在同一把写锁内完成，避免并发 memory_used 丢 hits 递增。
     results = []
-    for mid in ids:
-        r = store.touch(mid)
-        results.append({"id": mid, "updated": r})
+    store.conn.execute("BEGIN IMMEDIATE")
+    try:
+        for mid in ids:
+            r = store.touch(mid, commit=False)
+            results.append({"id": mid, "updated": r})
+        store.conn.commit()
+    except Exception:
+        store.conn.rollback()
+        raise
     return {"ok": True, "results": results}
 
 
@@ -221,7 +246,10 @@ def cmd_restore(store, args):
 
 def cmd_snapshots(store, args):
     """阶段47：列出可回滚快照（不含 payload 大字段）。"""
-    limit = args.get("limit") or 30
+    try:
+        limit = max(1, min(100, int(args.get("limit") or 20)))
+    except (TypeError, ValueError):
+        limit = 20
     return {"ok": True, "snapshots": store.list_snapshots(limit=int(limit))}
 
 
@@ -287,7 +315,7 @@ def cmd_ingest(store, args):
             kind=f["kind"],
             user_id=args.get("user_id") or "default",
             agent_id=args.get("agent_id"),
-            metadata={"source": "ingest", "session": args.get("session_key")},
+            metadata={"source": "ingest"},
         )
         if r.action == "added":
             added += 1
@@ -307,7 +335,10 @@ def cmd_recheck(store, args):
     import numpy as np
 
     dry_run = bool(args.get("dry_run", False))
-    limit = max(1, min(500, int(args.get("limit") or 200)))
+    try:
+        limit = max(1, min(500, int(args.get("limit") or 200)))
+    except (TypeError, ValueError):
+        limit = 200
     rows = store.conn.execute(
         "SELECT id, content, kind, embedding, updated_at FROM memories "
         "WHERE superseded_by IS NULL ORDER BY updated_at DESC LIMIT ?",
@@ -323,6 +354,7 @@ def cmd_recheck(store, args):
 
     store.judge = llm_judge
     by_time = {r["id"]: r["updated_at"] for r in rows}
+    content_by_id = {r["id"]: r["content"] for r in rows}
     candidates = []
     for i in range(len(rows)):
         for j in range(i + 1, len(rows)):
@@ -341,9 +373,28 @@ def cmd_recheck(store, args):
                  "tier": tier, "verdict": verdict}
             )
 
+    # 阶段49：锁外预计算融合文本与 embedding（网络/CPU 密集），锁内只复核+落盘，
+    # 避免持写锁做 LLM 调用导致 busy_timeout=5000 下其他写入者超时。
+    prepared = {}
+    if not dry_run:
+        for c in candidates:
+            if c["verdict"] not in ("same", "merge"):
+                continue
+            older, newer = sorted((c["a"], c["b"]), key=lambda mid: by_time[mid])
+            pair = (older, newer)
+            if pair in prepared:
+                continue
+            if c["verdict"] == "merge" and store.merger:
+                merged = str(store.merger(content_by_id[newer], content_by_id[older]) or "").strip()
+                if merged and merged not in (content_by_id[newer], content_by_id[older]):
+                    vec = store.backend.embed([merged])[0].astype("float32").tobytes()
+                    prepared[pair] = ("merged", merged, vec)
+                    continue
+            prepared[pair] = ("dedup",)
+
     changed = []
     if not dry_run:
-        # 阶段47：写阶段（复核 old_row/new_row → 快照 → 合并/去重 → 提交）
+        # 阶段47/49：写阶段（复核 old_row/new_row → 快照 → 合并/去重 → 提交）
         # 全程持写锁，避免与 autoIngest / sweep 并发时互相覆盖；异常回滚。
         store.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -355,6 +406,9 @@ def cmd_recheck(store, args):
                 if a in consumed or b in consumed:
                     continue  # 一条已参与融合/去重，避免链式重复合并
                 older, newer = sorted((a, b), key=lambda mid: by_time[mid])
+                op = prepared.get((older, newer))
+                if not op:
+                    continue
                 old_row = store.conn.execute(
                     "SELECT * FROM memories WHERE id=?", (older,)
                 ).fetchone()
@@ -363,31 +417,25 @@ def cmd_recheck(store, args):
                 ).fetchone()
                 if not old_row or not new_row or old_row["superseded_by"] is not None or new_row["superseded_by"] is not None:
                     continue
-                if c["verdict"] == "merge" and store.merger:
-                    merged = str(store.merger(new_row["content"], old_row["content"]) or "").strip()
-                    if merged and merged not in (new_row["content"], old_row["content"]):
-                        store._snapshot("recheck-merge", [old_row, new_row])
-                        now = int(time.time())
-                        vec = store.backend.embed([merged])[0]
-                        # 旧的标记被新 id 取代；新的改内容+向量；两者都不再 active 之外留一条
-                        store.conn.execute(
-                            "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
-                            (newer, now, older),
-                        )
-                        store.conn.execute(
-                            "UPDATE memories SET content=?, embedding=?, updated_at=? WHERE id=?",
-                            (merged, vec.astype("float32").tobytes(), now, newer),
-                        )
-                        changed.append({"old": older, "new": newer, "action": "merged", "sim": c["sim"], "tier": c["tier"]})
-                        consumed.update((a, b))
-                        continue
-                # verdict=same（或 merge 失败）→ 旧条标记 superseded_by
-                store._snapshot("recheck-dedup", [old_row])
-                store.conn.execute(
-                    "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
-                    (newer, int(time.time()), older),
-                )
-                changed.append({"old": older, "new": newer, "action": "dedup", "sim": c["sim"], "tier": c["tier"]})
+                if op[0] == "merged":
+                    store._snapshot("recheck-merge", [old_row, new_row])
+                    now = int(time.time())
+                    store.conn.execute(
+                        "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                        (newer, now, older),
+                    )
+                    store.conn.execute(
+                        "UPDATE memories SET content=?, embedding=?, updated_at=? WHERE id=?",
+                        (op[1], op[2], now, newer),
+                    )
+                    changed.append({"old": older, "new": newer, "action": "merged", "sim": c["sim"], "tier": c["tier"]})
+                else:
+                    store._snapshot("recheck-dedup", [old_row])
+                    store.conn.execute(
+                        "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                        (newer, int(time.time()), older),
+                    )
+                    changed.append({"old": older, "new": newer, "action": "dedup", "sim": c["sim"], "tier": c["tier"]})
                 consumed.update((a, b))
             store.conn.commit()
         except Exception:
@@ -404,6 +452,7 @@ def cmd_recheck(store, args):
 
 RULES_BEGIN = "<!-- dsh-long-term-memory:rules-begin -->"
 RULES_END = "<!-- dsh-long-term-memory:rules-end -->"
+_RULES_ROOT = (Path.home() / ".dsh").resolve()
 
 
 def _rules_snippet():
@@ -411,7 +460,7 @@ def _rules_snippet():
     path = HERE.parent / "AGENTS-SNIPPET.md"
     if not path.exists():
         raise FileNotFoundError("找不到 AGENTS-SNIPPET.md：" + str(path))
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     if "\ufffd" in text:
         raise ValueError("AGENTS-SNIPPET.md 解码异常（乱码）")
     if RULES_BEGIN not in text or RULES_END not in text:
@@ -419,15 +468,46 @@ def _rules_snippet():
     return text.strip() + "\n"
 
 
+def _checked_rules_path(value):
+    """只允许 ~/.dsh/AGENTS.md 或 ~/.dsh/AGENTS-*.md，挡住路径穿越与符号链接。"""
+    raw = value if value is not None else (_RULES_ROOT / "AGENTS.md")
+    p = Path(raw)
+    if ".." in p.parts or p.is_symlink():
+        return None
+    try:
+        resolved = p.expanduser().resolve(strict=False)
+    except OSError:
+        return None
+    valid_name = (resolved.name == "AGENTS.md"
+                  or (resolved.name.startswith("AGENTS-") and resolved.name.endswith(".md")))
+    if resolved.parent != _RULES_ROOT or not valid_name:
+        return None
+    return resolved
+
+
+def _atomic_write_text(target: Path, text: str):
+    """显式 UTF-8 无 BOM 原子替换，避免半写入与 Set-Content 的 BOM/乱码事故。"""
+    tmp = target.with_name(f".{target.name}.tmp-{uuid.uuid4().hex[:8]}")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 def cmd_rules_check(store, args):
     """检查目标 AGENTS.md 是否已安装/是否最新（只读，不改动）。"""
-    target = Path(args.get("path") or (Path.home() / ".dsh" / "AGENTS.md"))
+    target = _checked_rules_path(args.get("path"))
+    if target is None:
+        return {"installed": False, "current": False, "path": "", "note": "INVALID_RULES_PATH"}
     if not target.exists():
         return {"installed": False, "current": False, "path": str(target), "note": "文件不存在"}
-    text = target.read_text(encoding="utf-8")
+    text = target.read_text(encoding="utf-8-sig")
     snippet = _rules_snippet()
     begin = text.find(RULES_BEGIN)
-    end = text.find(RULES_END)
+    end = text.rfind(RULES_END)
     installed = begin >= 0 and end > begin
     current = installed and text[begin:end + len(RULES_END)].strip() == snippet.strip()
     return {"installed": installed, "current": current, "path": str(target)}
@@ -435,15 +515,17 @@ def cmd_rules_check(store, args):
 
 def cmd_rules_install(store, args):
     """把【使用规则】幂等写入目标 AGENTS.md（带哨兵，重复调用只更新标记段）。"""
-    target = Path(args.get("path") or (Path.home() / ".dsh" / "AGENTS.md"))
+    target = _checked_rules_path(args.get("path"))
+    if target is None:
+        return {"ok": False, "error": "INVALID_RULES_PATH"}
     snippet = _rules_snippet()
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         original = ""
     else:
-        original = target.read_text(encoding="utf-8")
+        original = target.read_text(encoding="utf-8-sig")
     begin = original.find(RULES_BEGIN)
-    end = original.find(RULES_END)
+    end = original.rfind(RULES_END)
     if begin >= 0 and end > begin:
         merged = original[:begin] + snippet + original[end + len(RULES_END):]
         action = "updated"
@@ -454,9 +536,9 @@ def cmd_rules_install(store, args):
     # 备份原文件（字节级一致，便于回滚）
     if original:
         bak = target.with_suffix(target.suffix + ".bak-stage42-rules")
-        bak.write_text(original, encoding="utf-8")
-    # 显式 UTF-8、无 BOM 写入（禁止 Set-Content）
-    target.write_text(merged, encoding="utf-8", newline="\n")
+        _atomic_write_text(bak, original)
+    # 显式 UTF-8、无 BOM 原子写入（禁止 Set-Content）
+    _atomic_write_text(target, merged)
     return {"ok": True, "action": action, "path": str(target),
             "bytes": len(merged.encode("utf-8"))}
 
@@ -531,7 +613,7 @@ def main():
         fn = COMMANDS.get(command)
         if not fn:
             raise ValueError("未知命令：" + command + "（可选 " + "/".join(COMMANDS) + "）")
-        no_embedding = command in ("status", "list", "delete", "restore", "snapshots", "recheck", "memory_used", "sweep", "rules_check", "rules_install")
+        no_embedding = command in ("status", "list", "delete", "restore", "snapshots", "memory_used", "sweep", "rules_check", "rules_install")
         store = build_store(need_embedding=not no_embedding)
         try:
             result = fn(store, args)
@@ -539,7 +621,7 @@ def main():
             store.close()
         sys.stdout.write(json.dumps(result, ensure_ascii=False))
     except Exception as exc:  # 错误也用 JSON 返回，便于宿主解析
-        sys.stdout.write(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        sys.stdout.write(json.dumps({"error": _safe_error(exc)}, ensure_ascii=False))
         sys.exit(1)
 
 

@@ -16,6 +16,8 @@
 import json
 import os
 import re
+import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -129,6 +131,18 @@ MERGE_SYSTEM = """把两条描述同一核心事实的中文记忆融合成一�
 - 只输出融合后的记忆文本，不要解释、不要引号、不要 JSON。"""
 
 
+def _diag(context: str, exc: Exception):
+    """诊断只记异常类别，绝不记录 URL / 响应体 / 凭据。"""
+    if os.environ.get("MEMORY_LLM_DEBUG") == "1":
+        sys.stderr.write(f"[memory-llm] {context}: {type(exc).__name__}\n")
+
+
+def _safe_http_error(kind: str, exc: Exception) -> RuntimeError:
+    """把 urllib 异常折叠为不含 URL / token 的固定文案。"""
+    status = getattr(exc, "code", None)
+    return RuntimeError(f"{kind} 返回 HTTP {status}" if status else f"{kind} 网络不可用")
+
+
 def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
     """回调宿主插件的本地 LLM 桥接路由，复用 workbuddy 订阅通道。"""
     url = os.environ.get("MEMORY_LLM_BRIDGE_URL")
@@ -153,8 +167,15 @@ def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=100) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=100) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise _safe_http_error("LLM 桥接", exc) from None
+    except urllib.error.URLError:
+        raise RuntimeError("LLM 桥接网络不可用") from None
+    except (ValueError, TypeError):
+        raise RuntimeError("LLM 桥接返回格式异常") from None
     if not data.get("ok"):
         raise RuntimeError("LLM 桥接失败: " + str(data.get("error", "unknown")))
     return str(data.get("answer", "")).strip()
@@ -203,8 +224,15 @@ def _chat_custom_openai(system: str, user_text: str, max_tokens: int, base: str,
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise _safe_http_error("custom(openai)", exc) from None
+    except urllib.error.URLError:
+        raise RuntimeError("custom(openai) 网络不可用") from None
+    except (ValueError, TypeError):
+        raise RuntimeError("custom(openai) 返回格式异常") from None
     choices = data.get("choices") or []
     if not choices:
         raise RuntimeError("custom(openai) 返回空 choices: " + str(data.get("error", "")))
@@ -230,8 +258,15 @@ def _chat_custom_anthropic(system: str, user_text: str, max_tokens: int, base: s
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise _safe_http_error("custom(anthropic)", exc) from None
+    except urllib.error.URLError:
+        raise RuntimeError("custom(anthropic) 网络不可用") from None
+    except (ValueError, TypeError):
+        raise RuntimeError("custom(anthropic) 返回格式异常") from None
     parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
     return "".join(parts).strip()
 
@@ -287,7 +322,8 @@ def extract_facts(messages: list) -> list:
         budget = int(os.environ.get("MEMORY_LLM_EXTRACT_MAX_TOKENS", "2500"))
         raw = chat(EXTRACT_SYSTEM, "\n".join(lines), max_tokens=budget)
         data = json.loads(_strip_fence(raw))
-    except Exception:
+    except Exception as exc:
+        _diag("extract_facts", exc)
         return []
     if not isinstance(data, list):
         return []
@@ -332,19 +368,13 @@ def llm_judge(new: str, old: str) -> str:
             f"句子A：{new}\n句子B：{old}",
             max_tokens=budget,
         ).lower()
-    except Exception:
+    except Exception as exc:
+        _diag("llm_judge", exc)
         return "different"  # 判定失败一律保守当不同，绝不误合并
-    if "contradiction" in raw:
-        return "contradiction"
-    # 阶段42：outdated 优先于 different（旧条被新条明确取代）。
-    if re.search(r"\boutdated\b", raw):
-        return "outdated"
-    # 阶段30：merge 优先于 same 判定（"\bsame\b" 不会匹配 "merge"，可直接查）。
-    if re.search(r"\bmerge\b", raw):
-        return "merge"
-    if re.search(r"\bsame\b", raw):
-        return "same"
-    return "different"
+    # 阶段49：锚定单 token 输出。否定/复合句（"not same" / "same or different"）
+    # 一律判 different，绝不因子串匹配误合并或误标过时。
+    m = re.fullmatch(r"\s*(same|merge|different|contradiction|outdated)\s*[.!。；;]?\s*", raw)
+    return m.group(1) if m else "different"
 
 
 def llm_merge(new: str, old: str) -> str:
@@ -359,6 +389,7 @@ def llm_merge(new: str, old: str) -> str:
             f"记忆A：{new}\n记忆B：{old}",
             max_tokens=budget,
         ).strip()
-    except Exception:
+    except Exception as exc:
+        _diag("llm_merge", exc)
         return ""
     return merged

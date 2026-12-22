@@ -63,7 +63,7 @@ strong 可手动设 60 天 TTL 淘汰。永久记忆上限默认 30（30/50/100 
 |---|---|---|
 | `pythonPath` | 自动探测 | Python 可执行文件；留空则依次试环境变量 `MEMORY_PYTHON`、PATH 上的 `python`/`python3` |
 | `dbPath` | `~/.dsh/long-term-memory/memories.sqlite` | 数据库路径 |
-| `provider` | `onnx` | `onnx` 或 `ollama`（Ollama 已卸载，仅留接口兼容） |
+| `provider` | `onnx` | `onnx`（默认，进程内）或 `ollama`（走 localhost:11434，需本机装 Ollama） |
 | `minScore` | `0.55` | 检索最低相似度，实测 0.55 能挡住无关查询 |
 | `topK` | `5` | 检索返回条数 |
 | `userId` | `default` | 跨会话隔离主键 |

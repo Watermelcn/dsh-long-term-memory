@@ -35,13 +35,26 @@ function decompressLog(raw) {
   }
   const chunks = [];
   let total = 0;
-  for (let k = 0; k < starts.length; k++) {
+  // 阶段49：压缩载荷内可能偶现 zstd 帧魔数（伪帧）。只有能成功解压的段才作为
+  // 帧边界；失败时把后续候选点合并进当前段重试，避免误切导致整个会话永久卡住。
+  let k = 0;
+  while (k < starts.length) {
     const s = starts[k];
-    const e = k + 1 < starts.length ? starts[k + 1] : raw.length;
-    const frame = zstdDecompressSync(raw.subarray(s, e));
+    let frame = null;
+    let next = starts.length;
+    for (let j = k + 1; j <= starts.length; j++) {
+      const e = j < starts.length ? starts[j] : raw.length;
+      try {
+        frame = zstdDecompressSync(raw.subarray(s, e), { maxOutputLength: MAX_DECOMPRESSED });
+        next = j;
+        break;
+      } catch { /* 伪魔数或尾部未写完：继续合并后续段 */ }
+    }
+    if (!frame) throw new Error("decompressed log frame failed");
     total += frame.length;
     if (total > MAX_DECOMPRESSED) throw new Error("decompressed log too large");
     chunks.push(frame.toString("utf8"));
+    k = next;
   }
   return chunks.join("");
 }

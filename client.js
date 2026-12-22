@@ -200,14 +200,23 @@ window.__ModuleLoader__.load({
       h('div', { style: { fontSize: '15px', fontWeight: '600', color: token('text-primary', 'inherit') } }, props.value))
     }
 
+    // 阶段49：统一 JSON 响应校验，避免把 HTML 错误页当 JSON 解析导致误导性提示。
+    const requestJson = async (url, options) => {
+      const r = await fetch(url, options)
+      const ct = r.headers?.get?.("content-type") || ""
+      if (!r.ok || !ct.includes("application/json")) {
+        throw new Error("请求失败 (HTTP " + r.status + ")")
+      }
+      return r.json()
+    }
+
     function ConfigPanel(props) {
       const t = props.t
       const [state, setState] = React.useState({ phase: 'loading' })
 
       const load = React.useCallback(() => {
         setState((s) => ({ phase: s.payload ? 'ready' : 'loading', payload: s.payload }))
-        fetch(ROUTE, { headers: { accept: 'application/json' }, cache: 'no-store' })
-          .then((r) => r.json())
+        requestJson(ROUTE, { headers: { accept: 'application/json' }, cache: 'no-store' })
           .then((payload) => setState({ phase: 'ready', payload }))
           .catch((error) => setState({ phase: 'ready', payload: { ok: false, error: String(error) } }))
       }, [])
@@ -217,12 +226,11 @@ window.__ModuleLoader__.load({
       const toggle = () => {
         const cur = state.payload && state.payload.autoIngest
         setState((s) => ({ ...s, saving: true }))
-        fetch(ROUTE, {
+        requestJson(ROUTE, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ autoIngest: !cur }),
         })
-          .then((r) => r.json())
           .then((payload) => {
             if (payload.ok) {
               // 普通字段编辑会触发插件重载，稍后重新读取真实状态
@@ -237,12 +245,11 @@ window.__ModuleLoader__.load({
 
       const installRules = () => {
         setState((s) => ({ ...s, rulesSaving: true }))
-        fetch(ROUTE, {
+        requestJson(ROUTE, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ action: 'install_rules' }),
         })
-          .then((r) => r.json())
           .then((payload) => {
             if (payload.ok) {
               setState((s) => ({ ...s, rulesSaving: false, rulesSaved: true,
@@ -263,8 +270,7 @@ window.__ModuleLoader__.load({
         setState((s) => ({ ...s, manageLoading: true, manageFilter: f, manageOffset: o }))
         const q = '?filter=' + (f === 'permanent' ? 'permanent' : 'all') +
           '&limit=' + PAGE_SIZE + '&offset=' + o
-        fetch(LIST_ROUTE + q, { headers: { accept: 'application/json' }, cache: 'no-store' })
-          .then((r) => r.json())
+        requestJson(LIST_ROUTE + q, { headers: { accept: 'application/json' }, cache: 'no-store' })
           .then((data) => setState((s) => ({ ...s, manageLoading: false, manageData: data })))
           .catch((error) => setState((s) => ({ ...s, manageLoading: false, manageData: { ok: false, error: String(error) } })))
       }, [state.manageFilter, state.manageOffset])
@@ -277,12 +283,11 @@ window.__ModuleLoader__.load({
         const target = state.confirmTarget
         if (!target) return
         setState((s) => ({ ...s, deleting: true }))
-        fetch(DELETE_ROUTE, {
+        requestJson(DELETE_ROUTE, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ id: target.id, confirm: true }),
         })
-          .then((r) => r.json())
           .then((result) => {
             if (result.ok) {
               setState((s) => ({ ...s, deleting: false, confirmTarget: null, deleteDone: true }))
@@ -299,8 +304,7 @@ window.__ModuleLoader__.load({
       // 阶段47：快照回滚——列出快照 + 二次确认恢复。
       const loadSnapshots = React.useCallback(() => {
         setState((s) => ({ ...s, snapLoading: true }))
-        fetch(SNAPSHOTS_ROUTE, { headers: { accept: 'application/json' }, cache: 'no-store' })
-          .then((r) => r.json())
+        requestJson(SNAPSHOTS_ROUTE, { headers: { accept: 'application/json' }, cache: 'no-store' })
           .then((data) => setState((s) => ({ ...s, snapLoading: false, snapData: data })))
           .catch((error) => setState((s) => ({ ...s, snapLoading: false, snapData: { ok: false, error: String(error) } })))
       }, [])
@@ -313,12 +317,11 @@ window.__ModuleLoader__.load({
         const target = state.restoreTarget
         if (!target) return
         setState((s) => ({ ...s, restoring: true }))
-        fetch(RESTORE_ROUTE, {
+        requestJson(RESTORE_ROUTE, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ snapshot_id: target.id, confirm: true }),
         })
-          .then((r) => r.json())
           .then((result) => {
             if (result.ok) {
               setState((s) => ({ ...s, restoring: false, restoreTarget: null, restoreDone: true }))
