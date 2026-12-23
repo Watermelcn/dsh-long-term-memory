@@ -130,13 +130,16 @@ def cmd_search(store, args):
         top_k = max(1, min(20, int(args.get("top_k") or 5)))
     except (TypeError, ValueError):
         top_k = 5
+    query = _text(args.get("query"))
+    t0 = time.time()
     hits = store.search(
-        _text(args.get("query")),
+        query,
         top_k=top_k,
         min_score=min_score,
         user_id=args.get("user_id"),
         agent_id=args.get("agent_id"),
     )
+    store.log_search(query, top_k, min_score, hits, (time.time() - t0) * 1000)
     if not hits:
         return {
             "found": False,
@@ -206,6 +209,7 @@ def cmd_memory_used(store, args):
         for mid in ids:
             r = store.touch(mid, commit=False)
             results.append({"id": mid, "updated": r})
+        store.log_memory_used(ids)
         store.conn.commit()
     except Exception:
         store.conn.rollback()
@@ -567,6 +571,7 @@ def cmd_status(store, _args):
         "count": store.count(),          # total：含 superseded 历史行
         "activeCount": store.active_count(),  # active：排除 superseded
         "hits": store.hit_stats(),       # 活跃记忆 hits：adopted / totalHits
+        "searchStats": store.search_stats(),  # 检索侧观测：调用/命中/引用率（不落 query 原文）
         "snapshots": store.num_snapshots(),
         "recent": recent,
         "lastIngestAt": last_ingest_at,

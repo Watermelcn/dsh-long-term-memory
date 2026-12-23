@@ -12,6 +12,7 @@ const tests = [
   'test_warning_schema.mjs',
   'test_client_render.mjs',
   'test_restore_logic.py',
+  'test_search_observability.py',
 ];
 let failed = 0;
 for (const t of tests) {

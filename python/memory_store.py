@@ -6,6 +6,7 @@
 纯 Python 可独立运行与验收。
 """
 import ast
+import hashlib
 import json
 import os
 import re
@@ -206,6 +207,19 @@ class MemoryStore:
               key TEXT PRIMARY KEY,
               value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS search_log (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              ts INTEGER NOT NULL,
+              query_hash TEXT NOT NULL,
+              top_k INTEGER,
+              min_score REAL,
+              returned INTEGER NOT NULL,
+              top_score REAL,
+              elapsed_ms INTEGER,
+              used_count INTEGER,
+              used_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_search_log_ts ON search_log(ts);
             """
         )
         self.conn.commit()
@@ -865,6 +879,85 @@ class MemoryStore:
             "FROM memories WHERE superseded_by IS NULL"
         ).fetchone()
         return {"adopted": row[0], "totalHits": row[1]}
+
+    # ---- 检索侧观测（不进记忆库、不影响 hits、不落 query 原文或会话 id） ----
+    def log_search(self, query, top_k, min_score, hits, elapsed_ms):
+        """记一次 memory_search 调用。观测失败绝不破坏主检索链路。"""
+        try:
+            qh = hashlib.sha256((query or "").encode("utf-8")).hexdigest()[:16]
+            raw_score = getattr(hits[0], "score", None) if hits else None
+            top_score = round(float(raw_score), 4) if raw_score is not None else None
+            self.conn.execute(
+                "INSERT INTO search_log(ts, query_hash, top_k, min_score, returned, "
+                "top_score, elapsed_ms) VALUES (?,?,?,?,?,?,?)",
+                (
+                    int(time.time()), qh,
+                    int(top_k) if top_k is not None else None,
+                    float(min_score) if min_score is not None else None,
+                    len(hits), top_score,
+                    int(elapsed_ms) if elapsed_ms is not None else None,
+                ),
+            )
+            self.conn.commit()
+        except Exception:
+            pass
+
+    def log_memory_used(self, ids):
+        """在调用方同一写事务内，把回执近似关联到最近一条未标记的检索。
+
+        CLI 每次是独立进程，没有会话 id（也不允许落盘），故只在 30 分钟窗口内
+        关联最近一次未标记检索；窗口外不关联，避免误归属。
+        """
+        now = int(time.time())
+        row = self.conn.execute(
+            "SELECT id FROM search_log WHERE used_at IS NULL AND ts >= ? "
+            "ORDER BY id DESC LIMIT 1",
+            (now - 1800,),
+        ).fetchone()
+        if row:
+            self.conn.execute(
+                "UPDATE search_log SET used_count=?, used_at=? WHERE id=?",
+                (len(ids), now, row["id"]),
+            )
+
+    def search_stats(self) -> dict:
+        """检索机制运行情况汇总：调用频率、命中率、引用率、查询去重数。"""
+        now = int(time.time())
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "COUNT(*) FILTER (WHERE ts >= ?) AS d1, "
+            "COUNT(*) FILTER (WHERE ts >= ?) AS d7, "
+            "COUNT(*) FILTER (WHERE returned > 0) AS hits, "
+            "COUNT(*) FILTER (WHERE used_count > 0) AS used, "
+            "COALESCE(ROUND(AVG(returned), 2), 0) AS avg_ret, "
+            "COALESCE(ROUND(AVG(top_score), 4), 0) AS avg_top, "
+            "COUNT(DISTINCT query_hash) AS uniq "
+            "FROM search_log",
+            (now - 86400, now - 7 * 86400),
+        ).fetchone()
+        total = row["total"]
+        recent = [
+            {
+                "ts": r["ts"], "returned": r["returned"],
+                "topScore": r["top_score"], "elapsedMs": r["elapsed_ms"],
+                "usedCount": r["used_count"],
+            }
+            for r in self.conn.execute(
+                "SELECT ts, returned, top_score, elapsed_ms, used_count "
+                "FROM search_log ORDER BY id DESC LIMIT 10"
+            )
+        ]
+        return {
+            "totalCalls": total,
+            "last24hCalls": row["d1"],
+            "last7dCalls": row["d7"],
+            "hitRate": round(row["hits"] / total, 4) if total else 0.0,
+            "usedRate": round(row["used"] / total, 4) if total else 0.0,
+            "avgReturned": row["avg_ret"],
+            "avgTopScore": row["avg_top"],
+            "uniqueQueries": row["uniq"],
+            "recentCalls": recent,
+        }
 
     def num_snapshots(self) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
