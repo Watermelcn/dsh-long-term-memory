@@ -55,7 +55,7 @@ const DEFAULTS = {
   topK: 5,
   userId: "default",
   // 写入自动化
-  autoIngest: false,              // 默认关闭；显式开启后才自动抽取写入
+  autoIngest: true,               // 默认开启；详情页可一键关闭（关闭后不自动抽取写入）
   checkpointBatchSize: 40,        // 每个会话每轮最多抽取的消息数
   maxSessionsPerRun: 3,           // 每轮最多处理几个会话（摊薄 LLM 账单）
   checkpointIntervalMinutes: 30,  // 定时兜底周期（分钟）

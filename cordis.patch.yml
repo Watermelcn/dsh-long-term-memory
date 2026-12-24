@@ -9,8 +9,8 @@
         permanentLimit: 30
         # AGENTS.md 使用规则文件路径；留空 = ~/.dsh/AGENTS.md
         rulesPath: ""
-        # 自动回填开关（默认关闭，开启后会产生 LLM 费用）
-        autoIngest: false
+        # 自动回填开关（默认开启，会调用 LLM 产生费用；可在详情页一键关闭）
+        autoIngest: true
         checkpointBatchSize: 40
         maxSessionsPerRun: 3
         checkpointIntervalMinutes: 30

@@ -55,8 +55,8 @@ strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 
   覆盖回整行。恢复语义=`INSERT OR REPLACE`：已删的恢复、被改的还原；**该次变更新增的
   记忆不在快照里，不会自动删除，需在管理后台手动清理**。写路径只带 `snapshot_id`
   + `confirm:true`，route 独立校验 ID 格式（与删除同口径）与二次确认，非法输入 400 拒绝。
-- 开关默认 `false`；开启后「抽取事实/模糊判定」会调用 LLM（默认走 DSH 宿主桥接，
-  也可配自带 API key），产生费用。
+- 开关默认 `true`；开启后「抽取事实/模糊判定」会调用 LLM（默认走 DSH 宿主桥接，
+  也可配自带 API key），产生费用；可在详情页一键关闭。
 
 ## 配置（bundle config）
 
@@ -70,7 +70,7 @@ strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 
 | `userId` | `default` | 跨会话隔离主键 |
 | `permanentLimit` | `30` | 永久记忆上限（30/50/100 三档） |
 | `rulesPath` | 空（= `~/.dsh/AGENTS.md`） | AGENTS.md 使用规则安装路径 |
-| `autoIngest` | `false` | 自动回填开关（详情页可切） |
+| `autoIngest` | `true` | 自动回填开关（默认开启，详情页可切） |
 | `modelPath` | 自动探测 | bge-m3 ONNX 模型目录 |
 | `checkpointBatchSize` / `maxSessionsPerRun` | `40` / `3` | 每轮抽取成本上限 |
 | `checkpointIntervalMinutes` / `checkpointDebounceSeconds` | `30` / `20` | 定时兜底 / 触发合并延迟 |

@@ -5,7 +5,7 @@ No external memory service, no API key required.**
 
 把「用户偏好 / 约定 / 项目事实」这类跨会话事实沉淀到本地 SQLite，用本地 bge-m3
 的 ONNX 向量做语义去重与检索；agent 按需检索、用完回执，不把整个记忆库塞进上下文。
-可选自动回填：从 DSH 会话日志增量抽取长期事实（默认关闭）。
+自动回填：从 DSH 会话日志增量抽取长期事实（默认开启；会调用 LLM 产生费用，可在插件详情页一键关闭）。
 
 License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 
@@ -23,7 +23,7 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
    从 [ModelScope BAAI/bge-m3](https://www.modelscope.cn/models/BAAI/bge-m3) 下载 ONNX 权重，
    放到 `python/models/bge-m3/`（须含 `model.onnx`、`model.onnx_data`、`tokenizer.json`）。
 
-装好后可在「插件 → 跨会话长期记忆」详情页看到状态面板与自动回填开关。
+装好后可在「插件 → 跨会话长期记忆」详情页看到状态面板与自动回填开关（默认开启，可在详情页关闭）。
 
 ## 集成 AGENTS.md（必做）
 
@@ -128,7 +128,7 @@ apiKeyEnv: MINIMAX_API_KEY
 | `userId` | `default` | 跨会话隔离主键 |
 | `permanentLimit` | `30` | 永久记忆上限：30 / 50 / 100 三档 |
 | `rulesPath` | 空（= `~/.dsh/AGENTS.md`） | 使用规则安装路径（详情页一键安装） |
-| `autoIngest` | `false` | 自动回填开关（详情页可切；开启会产生 LLM 费用） |
+| `autoIngest` | `true` | 自动回填开关（默认开启，详情页可切；开启会产生 LLM 费用） |
 | `checkpointBatchSize` | `40` | 每个会话每轮最多抽取的消息数 |
 | `maxSessionsPerRun` | `3` | 每轮最多处理几个会话（摊薄账单） |
 | `checkpointIntervalMinutes` | `30` | 定时兜底周期 |
@@ -158,7 +158,8 @@ apiKeyEnv: MINIMAX_API_KEY
 
 ## 隐私
 
-embedding 走本机（ONNX 模型或本地 Ollama 服务），数据库落本机磁盘。不开启自动回填时常规
+embedding 走本机（ONNX 模型或本地 Ollama 服务），数据库落本机磁盘。自动回填默认开启，
+安装后即会从会话日志抽取长期事实并调用 LLM（详见下段）；在详情页关闭自动回填后，常规
 CLI 命令不联网；但 `memory_add` 写入的相似度落入 `[fuzzyLow, similarThreshold]` 模糊区时仍会
 调用 LLM 做去重/融合判定。
 
