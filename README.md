@@ -30,7 +30,7 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
    从 [ModelScope BAAI/bge-m3](https://www.modelscope.cn/models/BAAI/bge-m3) 下载 ONNX 权重，
    放到 `python/models/bge-m3/`（须含 `model.onnx`、`model.onnx_data`、`tokenizer.json`）。
 
-装好后可在「插件 → 跨会话长期记忆」详情页切换自动回填（默认开启）、永久记忆上限（30 / 50 / 100）并安装使用规则。
+装好后可在「插件 → 跨会话长期记忆」详情页切换自动回填（默认开启）、永久记忆上限（50 / 100 / 200）并安装使用规则。
 
 ## 集成 AGENTS.md（必做）
 
