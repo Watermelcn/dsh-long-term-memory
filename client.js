@@ -358,7 +358,7 @@ window.__ModuleLoader__.load({
           boxSizing: 'border-box', width: '100%', padding: '4px 0', fontSize: '13px',
           color: token('text-primary', 'inherit'), display: 'flex', flexDirection: 'column', gap: '16px',
         },
-      },
+      }, [
       // 标题+副标题
       h('div', null,
         h('div', { style: { fontSize: '15px', fontWeight: '600' } }, t('title')),
@@ -422,7 +422,7 @@ window.__ModuleLoader__.load({
       // 统计
       h('div', { style: { display: 'flex', gap: '24px', flexWrap: 'wrap' } },
         h(Stat, { label: t('memoryCount'), value: String(payload.activeCount ?? 0) }),
-        h(Stat, { label: t('permanent'), value: `${payload.permanentCount ?? 0} / ${payload.permanentLimit ?? 30}` }),
+        h(Stat, { label: t('permanent'), value: `${payload.permanentCount ?? 0} / ${payload.permanentLimit ?? 30}` })),
 
       // 永久记忆上限提醒
       payload.warning ? h('div', {
@@ -559,7 +559,7 @@ window.__ModuleLoader__.load({
                       type: 'button', onClick: () => askRestore(snap),
                       style: { ...btnStyle(), flex: '0 0 auto' },
                     }, t('snapRestore'))))))
-            : null)),
+            : null),
 
       // 二次确认弹窗：显示完整内容，点「确认删除」才真正调用删除路由。
       state.confirmTarget ? h('div', {
@@ -594,8 +594,7 @@ window.__ModuleLoader__.load({
               type: 'button', onClick: doDelete, disabled: Boolean(state.deleting),
               style: { ...btnStyle(), border: '1px solid ' + token('text-danger', '#CE5A5A'), color: token('text-danger', '#CE5A5A') },
             }, state.deleting ? t('deleteDeleting') : t('deleteConfirm')))))
-      : null
-      )
+      : null,
 
       // 恢复二次确认弹窗——显示快照原因/条数，点「确认恢复」才真正调用恢复路由。
       state.restoreTarget ? h('div', {
@@ -630,7 +629,8 @@ window.__ModuleLoader__.load({
               type: 'button', onClick: doRestore, disabled: Boolean(state.restoring),
               style: { ...btnStyle(), border: '1px solid ' + token('accent', '#4C7DF0'), color: token('accent', '#4C7DF0') },
             }, state.restoring ? t('snapRestoring') : t('snapConfirm')))))
-      : null
+      : null,
+      ])
     }
 
     function btnStyle() {

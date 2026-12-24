@@ -102,6 +102,18 @@ try {
     const snapCollapsed = details.length === 1 && !details[0].props.open && JSON.stringify(details[0]).includes('snapTitle')
     console.log('SCENE_SNAP_COLLAPSED: ' + (snapCollapsed ? 'PASS' : 'FAIL') + ' details=' + details.length)
     ok = ok && snapCollapsed
+
+    // 阶段72：统计行只包 2 个 Stat，后续区块是外层 column 的直接子节点（防止括号错位导致 flex-wrap 横排）
+    const rootChildren = Array.isArray(out.children[0]) ? out.children[0] : [out.children[0]]
+    const statsWraps = findNode(out, (n) => n.type === 'div' && n.props && n.props.style && n.props.style.flexWrap === 'wrap' && n.props.style.gap === '24px')
+    const statsOk = statsWraps.length === 1 && statsWraps[0].children.length === 2
+    const topStrings = rootChildren.map((n) => JSON.stringify(n))
+    const siblingsOk = topStrings.some((s) => s.includes('T:rulesTitle')) &&
+      topStrings.some((s) => s.includes('T:manageTitle')) &&
+      topStrings.some((s) => s.includes('snapTitle'))
+    console.log('SCENE_LAYOUT: ' + (statsOk && siblingsOk ? 'PASS' : 'FAIL') +
+      ' statsChildren=' + (statsWraps[0] ? statsWraps[0].children.length : 'NONE') + ' siblings=' + siblingsOk)
+    ok = ok && statsOk && siblingsOk
   }
 } catch (e) { console.log('RENDER_ERR=' + String(e)); ok = false }
 

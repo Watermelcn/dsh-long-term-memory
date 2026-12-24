@@ -36,6 +36,7 @@
     "AGENTS-SNIPPET.md",
     "locale/*.json",
     "docs/DETAIL.md",
+    "docs/GUIDE.md",
     "python/*.py",
     "icon.svg",
     "README.md"

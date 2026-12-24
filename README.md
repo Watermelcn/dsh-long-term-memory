@@ -189,4 +189,4 @@ CLI 命令不联网；但 `memory_add` 写入的相似度落入 `[fuzzyLow, simi
 整行，已删的恢复、被改的还原；该次变更新增的记忆不在快照里，需手动清理。恢复 route 同样强制
 `confirm:true` 与 ID 格式校验。
 
-详细用法见 [docs/DETAIL.md](./docs/DETAIL.md)。
+详细用法见 [docs/GUIDE.md](./docs/GUIDE.md)。
