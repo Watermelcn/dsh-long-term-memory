@@ -9,6 +9,13 @@ No external memory service, no API key required.**
 
 License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 
+## 设计取舍：安装一次，按需使用
+
+- **安装较重**：首次需要本机 bge-m3 向量模型（完整 ONNX 约 2.13 GB，或 Ollama GGUF 约 418 MB）与 Python 依赖；一次装好后长期复用，不依赖外部记忆服务或 API key。
+- **使用轻量**：不在每轮会话注入记忆内容，因而没有每轮固定的记忆 token 开销，也不会因召回结果逐轮变化而主动重写稳定前缀；仅当 agent 按需调用 `memory_search` 时才按返回内容计费（与其他工具输出一样，进入会话历史后若触发上下文压缩，仍按常规计费）。
+- **按需检索 + 用完回执**：安装一次使用规则后，agent 在需要过往偏好/约定/事实时检索，回答引用后通过 `memory_used` 回执累计采纳；记忆库再大也不会常驻在每一轮提示词里。
+- **本地可治理**：embedding 与数据库都在本机；证据分级、TTL 衰减、永久记忆上限（30 / 50 / 100 三档，详情页可切换）与快照回滚，避免记忆无限膨胀。
+
 ## 快速开始
 
 1. **安装 bundle**：在 DSH「插件 → 插件市场」搜索 `Watermelcn/dsh-long-term-memory` 一键安装；
@@ -23,7 +30,7 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
    从 [ModelScope BAAI/bge-m3](https://www.modelscope.cn/models/BAAI/bge-m3) 下载 ONNX 权重，
    放到 `python/models/bge-m3/`（须含 `model.onnx`、`model.onnx_data`、`tokenizer.json`）。
 
-装好后可在「插件 → 跨会话长期记忆」详情页看到状态面板与自动回填开关（默认开启，可在详情页关闭）。
+装好后可在「插件 → 跨会话长期记忆」详情页切换自动回填（默认开启）、永久记忆上限（30 / 50 / 100）并安装使用规则。
 
 ## 集成 AGENTS.md（必做）
 
@@ -126,7 +133,7 @@ apiKeyEnv: MINIMAX_API_KEY
 | `minScore` | `0.55` | 检索最低相似度 |
 | `topK` | `5` | 检索返回条数 |
 | `userId` | `default` | 跨会话隔离主键 |
-| `permanentLimit` | `30` | 永久记忆上限：30 / 50 / 100 三档 |
+| `permanentLimit` | `30` | 永久记忆上限：30 / 50 / 100 三档（详情页一键切换） |
 | `rulesPath` | 空（= `~/.dsh/AGENTS.md`） | 使用规则安装路径（详情页一键安装） |
 | `autoIngest` | `true` | 自动回填开关（默认开启，详情页可切；开启会产生 LLM 费用） |
 | `checkpointBatchSize` | `40` | 每个会话每轮最多抽取的消息数 |
@@ -178,7 +185,7 @@ CLI 命令不联网；但 `memory_add` 写入的相似度落入 `[fuzzyLow, simi
 强制 `confirm:true`，杜绝误触/误调）。删除会写快照，可回滚。
 永久记忆达上限的提醒就是让你来这里手动清理的。
 
-旁边的「快照回滚」区可加载最近 20 份快照并逐份恢复：点「恢复」经二次确认后按快照 ID 覆盖回
+折叠的「快照回滚」高级区可加载最近 20 份快照并逐份恢复：点「恢复」经二次确认后按快照 ID 覆盖回
 整行，已删的恢复、被改的还原；该次变更新增的记忆不在快照里，需手动清理。恢复 route 同样强制
 `confirm:true` 与 ID 格式校验。
 
