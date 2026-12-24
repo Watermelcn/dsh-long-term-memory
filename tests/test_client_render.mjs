@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 let registeredSlot = null
 const mockPayload = {
   ok: true, autoIngest: false, recent: [], count: 0, activeCount: 0,
-  provider: 'onnx', permanentCount: 0, permanentLimit: 30, hits: { adopted: 0, totalHits: 0 },
+  provider: 'onnx', permanentCount: 0, permanentLimit: 50, hits: { adopted: 0, totalHits: 0 },
 }
 
 const React = {
@@ -71,22 +71,22 @@ try {
       for (const c of (Array.isArray(node) ? node : (node.children || []))) limitButtons(c, acc)
       return acc
     }
-    const opts30 = limitButtons(out).map((n) => String(n.children[0]))
-    const active30 = limitButtons(out).filter((n) => n.props['aria-pressed'] === 'true').map((n) => String(n.children[0]))
+    const opts50 = limitButtons(out).map((n) => String(n.children[0]))
+    const active50 = limitButtons(out).filter((n) => n.props['aria-pressed'] === 'true').map((n) => String(n.children[0]))
     const hasI18n = clientSrc.includes('permanentLimit:') && clientSrc.includes('permanentLimitHint:')
-    const limitOk = JSON.stringify(opts30) === '["30","50","100"]' && JSON.stringify(active30) === '["30"]' && hasI18n
-    console.log('SCENE_LIMIT_30: ' + (limitOk ? 'PASS' : 'FAIL') + ' opts=' + JSON.stringify(opts30) + ' active=' + JSON.stringify(active30) + ' i18n=' + hasI18n)
+    const limitOk = JSON.stringify(opts50) === '["50","100","200"]' && JSON.stringify(active50) === '["50"]' && hasI18n
+    console.log('SCENE_LIMIT_50: ' + (limitOk ? 'PASS' : 'FAIL') + ' opts=' + JSON.stringify(opts50) + ' active=' + JSON.stringify(active50) + ' i18n=' + hasI18n)
     ok = ok && limitOk
 
-    mockPayload.permanentLimit = 50
-    const out50 = ConfigPanel(wrapper.props)
-    const active50 = limitButtons(out50).filter((n) => n.props['aria-pressed'] === 'true').map((n) => String(n.children[0]))
-    const limit50Ok = JSON.stringify(active50) === '["50"]'
-    console.log('SCENE_LIMIT_50: ' + (limit50Ok ? 'PASS' : 'FAIL') + ' active=' + JSON.stringify(active50))
-    ok = ok && limit50Ok
+    mockPayload.permanentLimit = 100
+    const out100 = ConfigPanel(wrapper.props)
+    const active100 = limitButtons(out100).filter((n) => n.props['aria-pressed'] === 'true').map((n) => String(n.children[0]))
+    const limit100Ok = JSON.stringify(active100) === '["100"]'
+    console.log('SCENE_LIMIT_100: ' + (limit100Ok ? 'PASS' : 'FAIL') + ' active=' + JSON.stringify(active100))
+    ok = ok && limit100Ok
 
     // 阶段69：插件页只保留用户决策所需内容，开发观测项不渲染；快照区默认折叠。
-    const devKeys = ['hitsAdopted', 'hitsTotal', 'lastIngest', 'provider', 'dbPath', 'recent', 'snapshots']
+    const devKeys = ['lastIngest', 'provider', 'dbPath', 'recent', 'snapshots']
     const foundDev = devKeys.filter((k) => str.includes('T:' + k))
     const slimOk = foundDev.length === 0
     console.log('SCENE_SLIM: ' + (slimOk ? 'PASS' : 'FAIL') + ' devKeys=' + JSON.stringify(foundDev))
@@ -106,13 +106,18 @@ try {
     // 阶段72：统计行只包 2 个 Stat，后续区块是外层 column 的直接子节点（防止括号错位导致 flex-wrap 横排）
     const rootChildren = Array.isArray(out.children[0]) ? out.children[0] : [out.children[0]]
     const statsWraps = findNode(out, (n) => n.type === 'div' && n.props && n.props.style && n.props.style.flexWrap === 'wrap' && n.props.style.gap === '24px')
-    const statsOk = statsWraps.length === 1 && statsWraps[0].children.length === 2
+    const statLabels = statsWraps[0] ? statsWraps[0].children.map((c) => JSON.stringify(c)) : []
+    const statsContentOk = statLabels.length === 4 &&
+      statLabels[0].includes('T:memoryCount') && statLabels[1].includes('T:hitsAdopted') &&
+      statLabels[2].includes('T:hitsTotal') && statLabels[3].includes('T:permanent')
+    const statsOk = statsWraps.length === 1 && statsContentOk
     const topStrings = rootChildren.map((n) => JSON.stringify(n))
     const siblingsOk = topStrings.some((s) => s.includes('T:rulesTitle')) &&
       topStrings.some((s) => s.includes('T:manageTitle')) &&
       topStrings.some((s) => s.includes('snapTitle'))
     console.log('SCENE_LAYOUT: ' + (statsOk && siblingsOk ? 'PASS' : 'FAIL') +
-      ' statsChildren=' + (statsWraps[0] ? statsWraps[0].children.length : 'NONE') + ' siblings=' + siblingsOk)
+      ' statsChildren=' + (statsWraps[0] ? statsWraps[0].children.length : 'NONE') +
+      ' statsContent=' + statsContentOk + ' siblings=' + siblingsOk)
     ok = ok && statsOk && siblingsOk
   }
 } catch (e) { console.log('RENDER_ERR=' + String(e)); ok = false }

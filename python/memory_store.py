@@ -38,9 +38,9 @@ STALE_TTL_SECONDS = 60 * 24 * 3600       # 过时/降级 strong 60 天未召回 
 SNAPSHOT_TTL_SECONDS = 60 * 24 * 3600    # 快照与 superseded 历史行 60 天后清理（UTC）
 STRONG_HITS = 3                          # 召回并采纳（memory_used）或再次提及 +1 到此即永久
 MAX_ACTIVE_MEMORIES = 1000               # 软上限：只告警，不自动删除（避免误删）
-PERMANENT_LIMIT_DEFAULT = 30             # 永久记忆上限（可配 30/50/100）
+PERMANENT_LIMIT_DEFAULT = 50             # 永久记忆上限（可配 50/100/200）
 PERMANENT_WARN_OFFSET = 5                # 距上限 N 条起提醒手动清理
-PERMANENT_LIMITS = (30, 50, 100)         # 允许的档位
+PERMANENT_LIMITS = (50, 100, 200)        # 允许的档位
 DEFAULT_USER_ID = "default"              # 单用户本地插件的固定归属；严格按此过滤，禁止 NULL 通配
 
 Judge = Callable[[str, str], str]  # 返回 same/merge/different/contradiction/outdated
@@ -160,7 +160,7 @@ class MemoryStore:
         # judge 返回 "merge" 时调用，把同一事实的详略两版融合成一条。
         # 默认 None（不融合），只有 cli.py 注入 llm_merge 才启用。
         self.merger = merger
-        # 永久记忆上限，取 30/50/100 三档，非法值回退默认。
+        # 永久记忆上限，取 50/100/200 三档，非法值回退默认。
         self.permanent_limit = (permanent_limit if permanent_limit in PERMANENT_LIMITS
                                 else PERMANENT_LIMIT_DEFAULT)
         self.similar_threshold = similar_threshold

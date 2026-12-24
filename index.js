@@ -74,8 +74,8 @@ const DEFAULTS = {
   // 去重阈值：sim>0.85 直接判重复（hits+1、不新增）；[0.75,0.85] 才调 judge（含 merge）；<0.75 新增。
   similarThreshold: 0.85,
   fuzzyLow: 0.75,
-  // 永久记忆上限（30/50/100 三档，默认30）
-  permanentLimit: 30,
+  // 永久记忆上限（50/100/200 三档，默认50）
+  permanentLimit: 50,
   // AGENTS.md 使用规则文件路径（默认 ~/.dsh/AGENTS.md）
   rulesPath: "",
 };
@@ -177,7 +177,7 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_MIN_SCORE = String(config.minScore);
     env.MEMORY_SIMILAR_THRESHOLD = String(config.similarThreshold);
     env.MEMORY_FUZZY_LOW = String(config.fuzzyLow);
-    env.MEMORY_PERMANENT_LIMIT = String(config.permanentLimit ?? 30);
+    env.MEMORY_PERMANENT_LIMIT = String(config.permanentLimit ?? 50);
     const modelDir = resolveModelDir(config);
     if (modelDir) env.MEMORY_MODEL_DIR = modelDir;
     // 把宿主 LLM 桥接地址与模型参数传给 Python 子进程。
@@ -566,7 +566,7 @@ export function apply(ctx, config) {
                 lastIngestAt: result.lastIngestAt ?? null,
                 lastTick: runtime.lastTick ?? null,
                 permanentCount: result.permanentCount ?? 0,
-                permanentLimit: result.permanentLimit ?? liveCfg.permanentLimit ?? 30,
+                permanentLimit: result.permanentLimit ?? liveCfg.permanentLimit ?? 50,
                 warning: result.warning ?? null,
               });
               return;
@@ -590,12 +590,12 @@ export function apply(ctx, config) {
                 send(res, { ok: true, ...result });
                 return;
               }
-              // 支持两种详情页设置：autoIngest（boolean）与 permanentLimit（30/50/100）。
+              // 支持两种详情页设置：autoIngest（boolean）与 permanentLimit（50/100/200）。
               // 按字段白名单构造 patch，避免浏览器回传的整份配置覆盖远端 profile。
               const patch = {};
               if (Object.prototype.hasOwnProperty.call(body, "permanentLimit")) {
                 const value = body.permanentLimit;
-                if (typeof value !== "number" || ![30, 50, 100].includes(value)) {
+                if (typeof value !== "number" || ![50, 100, 200].includes(value)) {
                   send(res, { ok: false, error: "INVALID_PERMANENT_LIMIT" }, 400);
                   return;
                 }

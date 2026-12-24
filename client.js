@@ -35,7 +35,9 @@ window.__ModuleLoader__.load({
         saved: '已保存，插件正在重载',
         saveFailed: '保存失败',
         retry: '重试',
-        memoryCount: '活跃记忆数',
+        memoryCount: '活跃记忆 / 总条数',
+        hitsAdopted: '已引用记忆 / 活跃',
+        hitsTotal: '累计命中次数',
         loading: '正在读取状态…',
         loadFailed: '读取状态失败',
         permanent: '永久记忆 / 上限',
@@ -97,7 +99,9 @@ window.__ModuleLoader__.load({
         saved: 'Saved, plugin is reloading',
         saveFailed: 'Save failed',
         retry: 'Retry',
-        memoryCount: 'Active memories',
+        memoryCount: 'Active / Total memories',
+        hitsAdopted: 'Adopted / Active memories',
+        hitsTotal: 'Total hits',
         loading: 'Loading state…',
         loadFailed: 'Failed to load state',
         permanent: 'Permanent / limit',
@@ -227,7 +231,7 @@ window.__ModuleLoader__.load({
           .catch((error) => setState({ phase: 'ready', payload: state.payload, saveError: String(error), saving: false }))
       }
 
-      const LIMIT_OPTIONS = [30, 50, 100]
+      const LIMIT_OPTIONS = [50, 100, 200]
       const setLimit = (value) => {
         if (!LIMIT_OPTIONS.includes(value)) return
         const cur = state.payload && Number(state.payload.permanentLimit)
@@ -389,7 +393,7 @@ window.__ModuleLoader__.load({
         },
       }, state.saving ? t('saving') : (on ? t('on') : t('off')))),
 
-      // 永久记忆上限（30/50/100 三档）
+      // 永久记忆上限（50/100/200 三档）
       h('div', {
         style: {
           border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.22)'),
@@ -405,7 +409,7 @@ window.__ModuleLoader__.load({
         state.limitSaved ? h('div', { style: { ...HINT, color: token('text-success', '#3FA46A'), marginTop: '4px' } }, t('saved')) : null),
       h('div', { style: { flex: '0 0 auto', display: 'flex', gap: '6px' } },
         LIMIT_OPTIONS.map((opt) => {
-          const active = Number(payload.permanentLimit ?? 30) === opt
+          const active = Number(payload.permanentLimit ?? 50) === opt
           return h('button', {
             key: String(opt), type: 'button', disabled: Boolean(state.limitSaving),
             'aria-pressed': active ? 'true' : 'false', onClick: () => setLimit(opt),
@@ -421,8 +425,10 @@ window.__ModuleLoader__.load({
 
       // 统计
       h('div', { style: { display: 'flex', gap: '24px', flexWrap: 'wrap' } },
-        h(Stat, { label: t('memoryCount'), value: String(payload.activeCount ?? 0) }),
-        h(Stat, { label: t('permanent'), value: `${payload.permanentCount ?? 0} / ${payload.permanentLimit ?? 30}` })),
+        h(Stat, { label: t('memoryCount'), value: `${payload.activeCount ?? 0} / ${payload.count ?? 0}` }),
+        h(Stat, { label: t('hitsAdopted'), value: `${payload.hits?.adopted ?? 0} / ${payload.activeCount ?? 0}` }),
+        h(Stat, { label: t('hitsTotal'), value: String(payload.hits?.totalHits ?? 0) }),
+        h(Stat, { label: t('permanent'), value: `${payload.permanentCount ?? 0} / ${payload.permanentLimit ?? 50}` })),
 
       // 永久记忆上限提醒
       payload.warning ? h('div', {

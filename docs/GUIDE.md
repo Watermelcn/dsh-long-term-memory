@@ -11,7 +11,7 @@ agent 才会主动检索（否则功能等于无效）。
 直接写永久 strong。被召回且回答实际引用/转述时用 `memory_used` 回执，hits+1（0→1→2→3）
 并刷新 TTL；TTL 到期未被召回 hits-1（3→2→1→0），降到 0 直接快照删除。hits=3 升永久
 strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 带 60 天 TTL，仍按同样
-规则衰减，当前无公开的手动设 TTL 接口。永久记忆上限默认 30（30/50/100 可配），剩 5 条时
+规则衰减，当前无公开的手动设 TTL 接口。永久记忆上限默认 50（50/100/200 可配），剩 5 条时
 详情页提醒手动清理，新写入超限则降级为 60 天 TTL strong 并告警，不自动删除旧记忆。
 存量 TTL 不改。
 
@@ -68,7 +68,7 @@ strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 
 | `minScore` | `0.55` | 检索最低相似度，实测 0.55 能挡住无关查询 |
 | `topK` | `5` | 检索返回条数 |
 | `userId` | `default` | 跨会话隔离主键 |
-| `permanentLimit` | `30` | 永久记忆上限（30/50/100 三档） |
+| `permanentLimit` | `50` | 永久记忆上限（50/100/200 三档） |
 | `rulesPath` | 空（= `~/.dsh/AGENTS.md`） | AGENTS.md 使用规则安装路径 |
 | `autoIngest` | `true` | 自动回填开关（默认开启，详情页可切） |
 | `modelPath` | 自动探测 | bge-m3 ONNX 模型目录 |

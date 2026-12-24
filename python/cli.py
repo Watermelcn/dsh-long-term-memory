@@ -74,16 +74,16 @@ def build_store(need_embedding=True):
     if not (0 <= fuzzy_low <= similar_threshold <= 1):
         similar_threshold, fuzzy_low = 0.85, 0.75
     try:
-        permanent_limit = int(os.environ.get("MEMORY_PERMANENT_LIMIT", "30"))
+        permanent_limit = int(os.environ.get("MEMORY_PERMANENT_LIMIT", "50"))
     except ValueError:
-        permanent_limit = 30
+        permanent_limit = 50
     return MemoryStore(
         DEFAULT_DB,
         backend=backend,
         similar_threshold=similar_threshold,
         fuzzy_low=fuzzy_low,
         merger=llm_merge,  # judge 判 merge 时融合详略两版
-        permanent_limit=permanent_limit,  # 永久上限 30/50/100
+        permanent_limit=permanent_limit,  # 永久上限 50/100/200
     )
 
 
