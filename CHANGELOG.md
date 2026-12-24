@@ -2,6 +2,17 @@
 
 本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
 
+## [1.2.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.1.0...v1.2.0) (2026-12-24)
+
+### ✨ 新特性
+
+* 阶段68 插件详情页补永久记忆上限 30/50/100 三档开关 ([76c70af](https://github.com/Watermelcn/dsh-long-term-memory/commit/76c70af))
+* 阶段69 精简插件详情页，收敛开发向说明 ([cadbc4d](https://github.com/Watermelcn/dsh-long-term-memory/commit/cadbc4d))
+
+### 📝 文档
+
+* README 补设计取舍与插件页三档上限说明 ([6b83f69](https://github.com/Watermelcn/dsh-long-term-memory/commit/6b83f69))
+
 ## [1.1.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.0.1...v1.1.0) (2026-12-24)
 
 ### ✨ 新特性
