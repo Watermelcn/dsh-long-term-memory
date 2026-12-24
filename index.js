@@ -543,7 +543,10 @@ export function apply(ctx, config) {
           try {
             if (!sameOrigin(req, { requireOrigin: req.method === "POST" })) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method === "GET" || req.method === "HEAD") {
-              const result = await callCli(ctx, cfg, "status", {});
+              // 用 current() 而非 effect 捕获时的 cfg：configEditor 原地更新配置后
+              // 无需重载即可读到新的 permanentLimit 等字段。
+              const liveCfg = current();
+              const result = await callCli(ctx, liveCfg, "status", {});
               const rulesPath = cfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
               const rules = await callCli(ctx, cfg, "rules_check", { path: rulesPath });
               send(res, {
@@ -563,7 +566,7 @@ export function apply(ctx, config) {
                 lastIngestAt: result.lastIngestAt ?? null,
                 lastTick: runtime.lastTick ?? null,
                 permanentCount: result.permanentCount ?? 0,
-                permanentLimit: result.permanentLimit ?? cfg.permanentLimit ?? 30,
+                permanentLimit: result.permanentLimit ?? liveCfg.permanentLimit ?? 30,
                 warning: result.warning ?? null,
               });
               return;
@@ -587,12 +590,29 @@ export function apply(ctx, config) {
                 send(res, { ok: true, ...result });
                 return;
               }
-              const value = body.autoIngest;
-              if (typeof value !== "boolean") {
-                send(res, { ok: false, error: "autoIngest 必须是 boolean" }, 400);
+              // 支持两种详情页设置：autoIngest（boolean）与 permanentLimit（30/50/100）。
+              // 按字段白名单构造 patch，避免浏览器回传的整份配置覆盖远端 profile。
+              const patch = {};
+              if (Object.prototype.hasOwnProperty.call(body, "permanentLimit")) {
+                const value = body.permanentLimit;
+                if (typeof value !== "number" || ![30, 50, 100].includes(value)) {
+                  send(res, { ok: false, error: "INVALID_PERMANENT_LIMIT" }, 400);
+                  return;
+                }
+                patch.permanentLimit = value;
+              }
+              if (Object.prototype.hasOwnProperty.call(body, "autoIngest")) {
+                if (typeof body.autoIngest !== "boolean") {
+                  send(res, { ok: false, error: "autoIngest 必须是 boolean" }, 400);
+                  return;
+                }
+                patch.autoIngest = body.autoIngest;
+              }
+              if (Object.keys(patch).length === 0) {
+                send(res, { ok: false, error: "NO_SETTINGS" }, 400);
                 return;
               }
-              if (editor === undefined || entry === undefined) {
+              if (!editor || entry === undefined) {
                 send(res, {
                   ok: false,
                   error: "NO_CONFIG_EDITOR",
@@ -600,12 +620,12 @@ export function apply(ctx, config) {
                 }, 200);
                 return;
               }
-              await editor.edit(entry, (cur) => ({ ...(cur ?? {}), autoIngest: value }));
-              send(res, { ok: true, autoIngest: value, restarting: true });
+              await editor.edit(entry, (cur) => ({ ...(cur ?? {}), ...patch }));
+              send(res, { ok: true, ...patch, restarting: true });
               // 开启后立即触发一次回填，不必等 turn/end 或定时兜底。
               // 延迟 2s 让配置写入/插件重载稳定；若实例被重载，旧 tick 会被 dispose，
               // 新实例的 bootTimer 也会在 15s 内自行跑首轮，双保险。
-              if (value === true && typeof runtime.tick === "function") {
+              if (patch.autoIngest === true && typeof runtime.tick === "function") {
                 setTimeout(() => { try { runtime.tick?.(); } catch { /* 已 dispose */ } }, 2000).unref?.();
               }
               return;

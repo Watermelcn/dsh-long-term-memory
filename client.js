@@ -49,6 +49,8 @@ window.__ModuleLoader__.load({
         dbPath: '记忆库位置',
         toWhom: '作用域',
         permanent: '永久记忆 / 上限',
+        permanentLimit: '永久记忆上限',
+        permanentLimitHint: '满额后新记忆降级为 60 天 TTL 的 strong；可选 30 / 50 / 100 三档。',
         rulesTitle: '使用规则（AGENTS.md）',
         rulesHint: '把「按需检索 + 用完回执」规则写入 AGENTS.md，否则 agent 不会主动检索记忆。',
         rulesInstalled: '已安装',
@@ -119,6 +121,8 @@ window.__ModuleLoader__.load({
         dbPath: 'Database path',
         toWhom: 'Scope',
         permanent: 'Permanent / limit',
+        permanentLimit: 'Permanent memory limit',
+        permanentLimitHint: 'Once full, new memories degrade to 60-day TTL strong; choose 30 / 50 / 100.',
         rulesTitle: 'Usage rules (AGENTS.md)',
         rulesHint: 'Writes "search on demand + acknowledge when used" rules into AGENTS.md; without them the agent won\'t search memory.',
         rulesInstalled: 'Installed',
@@ -241,6 +245,28 @@ window.__ModuleLoader__.load({
             }
           })
           .catch((error) => setState({ phase: 'ready', payload: state.payload, saveError: String(error), saving: false }))
+      }
+
+      const LIMIT_OPTIONS = [30, 50, 100]
+      const setLimit = (value) => {
+        if (!LIMIT_OPTIONS.includes(value)) return
+        const cur = state.payload && Number(state.payload.permanentLimit)
+        if (cur === value) return
+        setState((s) => ({ ...s, limitSaving: true, limitSaved: false, limitError: null }))
+        requestJson(ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ permanentLimit: value }),
+        })
+          .then((payload) => {
+            if (payload.ok) {
+              setState({ phase: 'ready', payload: { ...state.payload, permanentLimit: payload.permanentLimit }, limitSaved: true, limitSaving: false })
+              setTimeout(load, 1500)
+            } else {
+              setState({ phase: 'ready', payload: state.payload, limitError: payload.error || t('saveFailed'), limitSaving: false })
+            }
+          })
+          .catch((error) => setState({ phase: 'ready', payload: state.payload, limitError: String(error), limitSaving: false }))
       }
 
       const installRules = () => {
@@ -383,6 +409,36 @@ window.__ModuleLoader__.load({
           color: on ? '#fff' : token('text-primary', 'inherit'),
         },
       }, state.saving ? t('saving') : (on ? t('on') : t('off')))),
+
+      // 永久记忆上限（30/50/100 三档）
+      h('div', {
+        style: {
+          border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.22)'),
+          borderRadius: '10px', padding: '12px 14px',
+          background: token('bg-elevated', 'transparent'),
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '14px',
+        },
+      },
+      h('div', { style: { flex: '1 1 auto' } },
+        h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, t('permanentLimit')),
+        h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('permanentLimitHint')),
+        state.limitError ? h('div', { style: { ...HINT, color: token('text-danger', '#CE5A5A'), marginTop: '4px' } }, state.limitError) : null,
+        state.limitSaved ? h('div', { style: { ...HINT, color: token('text-success', '#3FA46A'), marginTop: '4px' } }, t('saved')) : null),
+      h('div', { style: { flex: '0 0 auto', display: 'flex', gap: '6px' } },
+        LIMIT_OPTIONS.map((opt) => {
+          const active = Number(payload.permanentLimit ?? 30) === opt
+          return h('button', {
+            key: String(opt), type: 'button', disabled: Boolean(state.limitSaving),
+            'aria-pressed': active ? 'true' : 'false', onClick: () => setLimit(opt),
+            style: {
+              font: 'inherit', cursor: state.limitSaving ? 'default' : 'pointer',
+              padding: '5px 12px', borderRadius: '999px',
+              border: '1px solid ' + (active ? token('accent', '#4C7DF0') : token('border-base', 'rgba(127,127,127,0.3)')),
+              background: active ? token('accent', '#4C7DF0') : 'transparent',
+              color: active ? '#fff' : token('text-primary', 'inherit'),
+            },
+          }, String(opt))
+        }))),
 
       // 统计
       h('div', { style: { display: 'flex', gap: '24px', flexWrap: 'wrap' } },

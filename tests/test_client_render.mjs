@@ -2,6 +2,10 @@
 import { readFileSync } from 'node:fs'
 
 let registeredSlot = null
+const mockPayload = {
+  ok: true, autoIngest: false, recent: [], count: 0, activeCount: 0,
+  provider: 'onnx', permanentCount: 0, permanentLimit: 30, hits: { adopted: 0, totalHits: 0 },
+}
 
 const React = {
   createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
@@ -9,10 +13,7 @@ const React = {
   useState(initial) {
     const value = typeof initial === 'function' ? initial() : initial
     if (value && typeof value === 'object' && 'phase' in value) {
-      return [{ ...value, phase: 'ready', payload: {
-        ok: true, autoIngest: false, recent: [], count: 0, activeCount: 0,
-        provider: 'onnx', permanentCount: 0, permanentLimit: 30, hits: { adopted: 0, totalHits: 0 },
-      } }, () => {}]
+      return [{ ...value, phase: 'ready', payload: mockPayload }, () => {}]
     }
     return [value, () => {}]
   },
@@ -62,6 +63,27 @@ try {
     const hasModalCode = clientSrc.includes('deleteConfirmTitle')
     console.log('SCENE_DEFAULT: ' + (hasManage ? 'PASS' : 'FAIL') + ' manageBlock=' + hasManage + ' modalCode=' + hasModalCode)
     ok = ok && hasManage && hasModalCode
+
+    // 阶段68：永久记忆上限三档开关必须渲染，且与 payload.permanentLimit 对齐。
+    const limitButtons = (node, acc = []) => {
+      if (!node || typeof node !== 'object') return acc
+      if (!Array.isArray(node) && node.props && node.props['aria-pressed'] !== undefined) acc.push(node)
+      for (const c of (Array.isArray(node) ? node : (node.children || []))) limitButtons(c, acc)
+      return acc
+    }
+    const opts30 = limitButtons(out).map((n) => String(n.children[0]))
+    const active30 = limitButtons(out).filter((n) => n.props['aria-pressed'] === 'true').map((n) => String(n.children[0]))
+    const hasI18n = clientSrc.includes('permanentLimit:') && clientSrc.includes('permanentLimitHint:')
+    const limitOk = JSON.stringify(opts30) === '["30","50","100"]' && JSON.stringify(active30) === '["30"]' && hasI18n
+    console.log('SCENE_LIMIT_30: ' + (limitOk ? 'PASS' : 'FAIL') + ' opts=' + JSON.stringify(opts30) + ' active=' + JSON.stringify(active30) + ' i18n=' + hasI18n)
+    ok = ok && limitOk
+
+    mockPayload.permanentLimit = 50
+    const out50 = ConfigPanel(wrapper.props)
+    const active50 = limitButtons(out50).filter((n) => n.props['aria-pressed'] === 'true').map((n) => String(n.children[0]))
+    const limit50Ok = JSON.stringify(active50) === '["50"]'
+    console.log('SCENE_LIMIT_50: ' + (limit50Ok ? 'PASS' : 'FAIL') + ' active=' + JSON.stringify(active50))
+    ok = ok && limit50Ok
   }
 } catch (e) { console.log('RENDER_ERR=' + String(e)); ok = false }
 

@@ -11,6 +11,7 @@ const tests = [
   'test_restore_guard.mjs',
   'test_warning_schema.mjs',
   'test_client_render.mjs',
+  'test_permanent_limit_ui.mjs',
   'test_restore_logic.py',
   'test_search_observability.py',
 ];
