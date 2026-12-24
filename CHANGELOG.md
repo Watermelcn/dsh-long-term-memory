@@ -2,6 +2,8 @@
 
 本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
 
+## [1.2.1](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.2.0...v1.2.1) (2026-12-24)
+
 ## [1.2.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.1.0...v1.2.0) (2026-12-24)
 
 ### ✨ 新特性
