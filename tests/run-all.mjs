@@ -1,4 +1,6 @@
 // 阶段47：串行跑所有关键回归。宿主 node ≥18（本机实测 v24.22.3）。
+// 口径说明：这里是 11 项关键行为回归（覆盖 H1/H2/M1-M4/L1 等防护与回归点），
+// 不是逐文件代码覆盖率统计；未列入本清单的文件不代表已由覆盖率工具验证。
 // .py 测试用 python 解释器，其余用当前 node。
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
