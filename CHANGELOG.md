@@ -2,6 +2,17 @@
 
 本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
 
+## [1.1.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.0.1...v1.1.0) (2026-12-24)
+
+### ✨ 新特性
+
+* 阶段60 检索侧观测层，补齐 memory_search 调用与命中统计 ([e4e4be4](https://github.com/Watermelcn/dsh-long-term-memory/commit/e4e4be4f459cfb3a3176e1b8cc14a48826f414b6))
+* 阶段63 把 AGENTS.md 记忆规则升级为三层可执行契约 ([3e73313](https://github.com/Watermelcn/dsh-long-term-memory/commit/3e73313ecf1f495b5020d3c5f17804a5e285d023))
+
+### 🔧 杂项
+
+* 阶段65 自动回填默认改为开启 ([8565102](https://github.com/Watermelcn/dsh-long-term-memory/commit/856510210fee31304764e8d886d8d2117e555af5))
+
 ## [1.0.1](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.0.0...v1.0.1) (2026-12-22)
 
 ### 🐛 修复
