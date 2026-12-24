@@ -28,31 +28,21 @@ window.__ModuleLoader__.load({
         title: '跨会话长期记忆',
         subtitle: '本地 bge-m3 (ONNX) + SQLite，按需检索，用完回执。',
         autoIngest: '自动回填',
-        autoHint: '开启后从会话日志增量抽取长期事实并写入（会调用在线 LLM，产生费用）。关闭时只靠手动 memory_add。',
+        autoHint: '开启后自动从会话日志沉淀长期事实（会调用 LLM，产生费用）；关闭后仅手动写入。',
         on: '已开启',
         off: '已关闭',
         saving: '保存中…',
         saved: '已保存，插件正在重载',
         saveFailed: '保存失败',
         retry: '重试',
-        memoryCount: '活跃记忆 / 总条数',
-        hitsAdopted: '已引用记忆 / 活跃',
-        hitsTotal: '累计命中次数',
-        snapshots: '快照数',
-        lastIngest: '上次回填',
-        never: '尚未回填',
-        recent: '最近沉淀',
-        empty: '暂无记忆。用 memory_add 写入，或开启自动回填。',
+        memoryCount: '活跃记忆数',
         loading: '正在读取状态…',
         loadFailed: '读取状态失败',
-        provider: 'Embedding 后端',
-        dbPath: '记忆库位置',
-        toWhom: '作用域',
         permanent: '永久记忆 / 上限',
         permanentLimit: '永久记忆上限',
-        permanentLimitHint: '满额后新记忆降级为 60 天 TTL 的 strong；可选 30 / 50 / 100 三档。',
+        permanentLimitHint: '达到上限后不再新增永久记忆。',
         rulesTitle: '使用规则（AGENTS.md）',
-        rulesHint: '把「按需检索 + 用完回执」规则写入 AGENTS.md，否则 agent 不会主动检索记忆。',
+        rulesHint: '写入检索规则，让 agent 按需调用记忆。',
         rulesInstalled: '已安装',
         rulesOutdated: '需更新',
         rulesMissing: '未安装',
@@ -61,16 +51,16 @@ window.__ModuleLoader__.load({
         rulesSaved: '规则已写入 AGENTS.md',
         permanentWarning: '永久记忆提醒',
         manageTitle: '记忆管理后台',
-        manageHint: '按更新时间倒序列出活跃记忆；删除前会二次确认，删除会留快照可回滚。',
+        manageHint: '列出活跃记忆；删除前需二次确认，并可回滚。',
         snapTitle: '快照回滚',
-        snapHint: '删除/合并/更新前会自动留快照；这里只显示最近 20 份。恢复会用快照内容覆盖当前记忆，该次变更新产生的记忆不会被自动删除，需手动清理。',
+        snapHint: '恢复会用快照内容覆盖当前记忆，请谨慎操作。',
         snapLoad: '加载快照',
         snapLoading: '加载中…',
         snapEmpty: '暂无快照',
         snapRestore: '恢复',
         snapItem: '{reason} · {n} 条 · {time}',
         snapConfirmTitle: '确认从这份快照恢复？',
-        snapConfirmHint: '快照里的每条记忆会覆盖回当前库（已删除的恢复、被改的还原）。恢复不会自动删除该次变更新增的记忆，请在上方列表手动清理。',
+        snapConfirmHint: '此操作会用快照内容覆盖当前记忆，请确认。',
         snapConfirm: '确认恢复',
         snapCancel: '取消',
         snapRestoring: '恢复中…',
@@ -86,7 +76,7 @@ window.__ModuleLoader__.load({
         managePage: '第 {p} 页 / 共 {n} 页',
         deleteBtn: '删除',
         deleteConfirmTitle: '确认删除这条记忆？',
-        deleteConfirmHint: '删除后会写入快照，可从快照回滚。此操作不可在界面上一键撤销。',
+        deleteConfirmHint: '删除会留快照可回滚，界面上一键不可撤销。',
         deleteConfirm: '确认删除',
         deleteCancel: '取消',
         deleteDeleting: '删除中…',
@@ -100,31 +90,21 @@ window.__ModuleLoader__.load({
         title: 'Cross-session long-term memory',
         subtitle: 'Local bge-m3 (ONNX) + SQLite; search on demand, acknowledge when used.',
         autoIngest: 'Auto backfill',
-        autoHint: 'When on, incrementally extracts long-term facts from session logs (calls an online LLM; incurs cost). When off, only manual memory_add writes.',
+        autoHint: 'Automatically distills long-term facts from session logs (calls an LLM; incurs cost). Off = manual writes only.',
         on: 'On',
         off: 'Off',
         saving: 'Saving…',
         saved: 'Saved, plugin is reloading',
         saveFailed: 'Save failed',
         retry: 'Retry',
-        memoryCount: 'Active / Total memories',
-        hitsAdopted: 'Adopted / Active memories',
-        hitsTotal: 'Total hits',
-        snapshots: 'Snapshots',
-        lastIngest: 'Last backfill',
-        never: 'Never',
-        recent: 'Recent facts',
-        empty: 'No memories yet. Use memory_add, or enable auto backfill.',
+        memoryCount: 'Active memories',
         loading: 'Loading state…',
         loadFailed: 'Failed to load state',
-        provider: 'Embedding backend',
-        dbPath: 'Database path',
-        toWhom: 'Scope',
         permanent: 'Permanent / limit',
         permanentLimit: 'Permanent memory limit',
-        permanentLimitHint: 'Once full, new memories degrade to 60-day TTL strong; choose 30 / 50 / 100.',
+        permanentLimitHint: 'No new permanent memories are added once the limit is reached.',
         rulesTitle: 'Usage rules (AGENTS.md)',
-        rulesHint: 'Writes "search on demand + acknowledge when used" rules into AGENTS.md; without them the agent won\'t search memory.',
+        rulesHint: 'Writes retrieval rules so the agent searches memory on demand.',
         rulesInstalled: 'Installed',
         rulesOutdated: 'Needs update',
         rulesMissing: 'Not installed',
@@ -133,16 +113,16 @@ window.__ModuleLoader__.load({
         rulesSaved: 'Rules written to AGENTS.md',
         permanentWarning: 'Permanent memory warning',
         manageTitle: 'Memory manager',
-        manageHint: 'Active memories, newest first. Deletion asks for confirmation and writes a rollback snapshot.',
+        manageHint: 'Active memories; deletion asks for confirmation and can be rolled back.',
         snapTitle: 'Snapshot rollback',
-        snapHint: 'Snapshots are written before delete/merge/update; only the latest 20 are shown. Restoring overwrites current memories with the snapshot — memories created by the original change are NOT removed automatically and must be cleaned up manually.',
+        snapHint: 'Restoring overwrites current memories with the snapshot. Use with care.',
         snapLoad: 'Load snapshots',
         snapLoading: 'Loading…',
         snapEmpty: 'No snapshots',
         snapRestore: 'Restore',
         snapItem: '{reason} · {n} item(s) · {time}',
         snapConfirmTitle: 'Restore from this snapshot?',
-        snapConfirmHint: 'Each memory in the snapshot will be written back (deleted ones restored, changed ones reverted). Memories created by the original change are NOT removed automatically — clean them up manually in the list above.',
+        snapConfirmHint: 'This overwrites current memories with the snapshot. Please confirm.',
         snapConfirm: 'Confirm restore',
         snapCancel: 'Cancel',
         snapRestoring: 'Restoring…',
@@ -158,7 +138,7 @@ window.__ModuleLoader__.load({
         managePage: 'Page {p} / {n}',
         deleteBtn: 'Delete',
         deleteConfirmTitle: 'Delete this memory?',
-        deleteConfirmHint: 'A rollback snapshot will be written. This cannot be undone from the UI in one click.',
+        deleteConfirmHint: 'A rollback snapshot is kept; deletion cannot be undone with one click.',
         deleteConfirm: 'Confirm delete',
         deleteCancel: 'Cancel',
         deleteDeleting: 'Deleting…',
@@ -373,7 +353,6 @@ window.__ModuleLoader__.load({
       }
 
       const on = Boolean(payload.autoIngest)
-      const recent = Array.isArray(payload.recent) ? payload.recent : []
       return h('div', {
         style: {
           boxSizing: 'border-box', width: '100%', padding: '4px 0', fontSize: '13px',
@@ -442,13 +421,8 @@ window.__ModuleLoader__.load({
 
       // 统计
       h('div', { style: { display: 'flex', gap: '24px', flexWrap: 'wrap' } },
-        h(Stat, { label: t('memoryCount'), value: `${payload.activeCount ?? 0} / ${payload.count ?? 0}` }),
-        h(Stat, { label: t('hitsAdopted'), value: `${payload.hits?.adopted ?? 0} / ${payload.activeCount ?? 0}` }),
-        h(Stat, { label: t('hitsTotal'), value: String(payload.hits?.totalHits ?? 0) }),
+        h(Stat, { label: t('memoryCount'), value: String(payload.activeCount ?? 0) }),
         h(Stat, { label: t('permanent'), value: `${payload.permanentCount ?? 0} / ${payload.permanentLimit ?? 30}` }),
-        h(Stat, { label: t('snapshots'), value: String(payload.snapshots ?? 0) }),
-        h(Stat, { label: t('lastIngest'), value: payload.lastIngestAt ? clock(payload.lastIngestAt) : t('never') }),
-        h(Stat, { label: t('provider'), value: String(payload.provider || '--') })),
 
       // 永久记忆上限提醒
       payload.warning ? h('div', {
@@ -544,15 +518,15 @@ window.__ModuleLoader__.load({
                   }, t('manageNext'))))
             : null),
 
-      // 快照回滚区（含加载按钮 + 快照列表 + 恢复入口）。
-      h('div', {
+      // 快照回滚区（高级维护，默认折叠；含加载按钮 + 快照列表 + 恢复入口）。
+      h('details', {
         style: {
           marginTop: '12px', border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.18)'),
           borderRadius: '10px', padding: '12px 14px',
           background: token('bg-elevated', 'transparent'),
         },
       },
-        h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, t('snapTitle')),
+        h('summary', { style: { cursor: 'pointer', fontWeight: '600' } }, t('snapTitle')),
         h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit'), marginBottom: '10px' } }, t('snapHint')),
         h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap' } },
           h('button', { type: 'button', onClick: loadSnapshots, style: btnStyle() }, t('snapLoad')),
@@ -585,19 +559,7 @@ window.__ModuleLoader__.load({
                       type: 'button', onClick: () => askRestore(snap),
                       style: { ...btnStyle(), flex: '0 0 auto' },
                     }, t('snapRestore'))))))
-            : null),
-
-      // 最近事实
-      h('div', null,
-        h('div', { style: { fontSize: '12px', fontWeight: '600', marginBottom: '6px' } }, t('recent')),
-        recent.length === 0
-          ? h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('empty'))
-          : h('ul', { style: { margin: 0, paddingLeft: '18px', ...HINT, color: token('text-secondary', 'inherit') } },
-              recent.map((r, i) => h('li', { key: String(r.updated_at ?? i) }, String(r.content || ''))))),
-
-      // 存储信息
-      h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit'), wordBreak: 'break-all' } },
-        t('dbPath') + ': ' + String(payload.dbPath || '')),
+            : null)),
 
       // 二次确认弹窗：显示完整内容，点「确认删除」才真正调用删除路由。
       state.confirmTarget ? h('div', {

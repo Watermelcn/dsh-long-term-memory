@@ -84,6 +84,24 @@ try {
     const limit50Ok = JSON.stringify(active50) === '["50"]'
     console.log('SCENE_LIMIT_50: ' + (limit50Ok ? 'PASS' : 'FAIL') + ' active=' + JSON.stringify(active50))
     ok = ok && limit50Ok
+
+    // 阶段69：插件页只保留用户决策所需内容，开发观测项不渲染；快照区默认折叠。
+    const devKeys = ['hitsAdopted', 'hitsTotal', 'lastIngest', 'provider', 'dbPath', 'recent', 'snapshots']
+    const foundDev = devKeys.filter((k) => str.includes('T:' + k))
+    const slimOk = foundDev.length === 0
+    console.log('SCENE_SLIM: ' + (slimOk ? 'PASS' : 'FAIL') + ' devKeys=' + JSON.stringify(foundDev))
+    ok = ok && slimOk
+
+    const findNode = (node, pred, acc = []) => {
+      if (!node || typeof node !== 'object') return acc
+      if (!Array.isArray(node) && pred(node)) acc.push(node)
+      for (const c of (Array.isArray(node) ? node : (node.children || []))) findNode(c, pred, acc)
+      return acc
+    }
+    const details = findNode(out, (n) => n.type === 'details')
+    const snapCollapsed = details.length === 1 && !details[0].props.open && JSON.stringify(details[0]).includes('snapTitle')
+    console.log('SCENE_SNAP_COLLAPSED: ' + (snapCollapsed ? 'PASS' : 'FAIL') + ' details=' + details.length)
+    ok = ok && snapCollapsed
   }
 } catch (e) { console.log('RENDER_ERR=' + String(e)); ok = false }
 
