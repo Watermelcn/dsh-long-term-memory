@@ -9,7 +9,7 @@
  * 本模块只依赖 node: 内置模块，可被测试脚本直接 import 调用。
  */
 import { zstdDecompressSync } from "node:zlib";
-import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, unlinkSync, mkdirSync, statSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { homedir } from "node:os";
 
@@ -141,7 +141,7 @@ export async function runCheckpoint(config, ingestFn, opts = {}) {
   });
   // 每轮最多处理 N 个会话，摊薄 LLM 账单；未处理的下轮接着来（state 持久化）。
   const maxPerRun = Math.max(1, Math.min(20, Number(config.maxSessionsPerRun) || 3));
-  const report = { sessions: files.length, ingested: 0, facts: 0, added: 0, skipped: 0, budget: maxPerRun };
+  const report = { sessions: files.length, ingested: 0, facts: 0, added: 0, skipped: 0, failures: [], budget: maxPerRun };
 
   for (const file of files) {
     if (report.ingested + report.skipped >= maxPerRun) break;
@@ -178,9 +178,17 @@ export async function runCheckpoint(config, ingestFn, opts = {}) {
       report.added += result?.added ?? 0;
       state[key] = newWatermark;
       mkdirSync(dirname(sp), { recursive: true });
-      writeFileSync(sp, JSON.stringify(state, null, 2), "utf8");
-    } catch {
+      // 原子替换：避免进程中途退出把 checkpoint_state.json 写成半截 JSON。
+      const tmp = `${sp}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
+        renameSync(tmp, sp);
+      } finally {
+        if (existsSync(tmp)) unlinkSync(tmp);
+      }
+    } catch (error) {
       report.skipped++; // 单次失败不影响其它会话；watermark 不动，下轮重试
+      report.failures.push(String(error?.message ?? error));
     }
   }
   return report;

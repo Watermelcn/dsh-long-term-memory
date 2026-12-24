@@ -14,6 +14,7 @@ import re
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -22,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 # 自包含：核心引擎 memory_store.py 与 llm_client.py 都在本仓库 python/ 目录。
 sys.path.insert(0, str(HERE))
 
-from memory_store import MemoryStore, make_backend, MODEL_DIR  # noqa: E402
+from memory_store import MemoryStore, make_backend, MODEL_DIR, DEFAULT_USER_ID  # noqa: E402
 from llm_client import extract_facts, llm_judge, llm_merge  # noqa: E402
 
 DEFAULT_DB = Path(os.environ.get("MEMORY_DB_PATH", str(Path.home() / ".dsh" / "long-term-memory" / "memories.sqlite")))
@@ -219,7 +220,7 @@ def cmd_memory_used(store, args):
 
 def cmd_sweep(store, args):
     """淘汰过期 weak / 超上限 weak，写快照可回滚。"""
-    return {"ok": True, **store.sweep()}
+    return {"ok": True, **store.sweep(user_id=args.get("user_id"))}
 
 
 def cmd_delete(store, args):
@@ -484,16 +485,21 @@ def _checked_rules_path(value):
     return resolved
 
 
-def _atomic_write_text(target: Path, text: str):
-    """显式 UTF-8 无 BOM 原子替换，避免半写入与 Set-Content 的 BOM/乱码事故。"""
+def _atomic_write_bytes(target: Path, data: bytes):
+    """字节级原子替换，避免半写入；备份与正文共用同一写入路径。"""
     tmp = target.with_name(f".{target.name}.tmp-{uuid.uuid4().hex[:8]}")
     try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        with open(tmp, "wb") as fh:
+            fh.write(data)
         os.replace(tmp, target)
     finally:
         if tmp.exists():
             tmp.unlink()
+
+
+def _atomic_write_text(target: Path, text: str):
+    """显式 UTF-8 无 BOM 原子替换，避免半写入与 Set-Content 的 BOM/乱码事故。"""
+    _atomic_write_bytes(target, text.encode("utf-8"))
 
 
 def cmd_rules_check(store, args):
@@ -520,9 +526,10 @@ def cmd_rules_install(store, args):
     snippet = _rules_snippet()
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-        original = ""
+        original_bytes = b""
     else:
-        original = target.read_text(encoding="utf-8-sig")
+        original_bytes = target.read_bytes()
+    original = original_bytes.decode("utf-8-sig")
     begin = original.find(RULES_BEGIN)
     end = original.rfind(RULES_END)
     if begin >= 0 and end > begin:
@@ -532,17 +539,20 @@ def cmd_rules_install(store, args):
         sep = "" if not original or original.endswith("\n") else "\n"
         merged = original + sep + "\n" + snippet
         action = "appended"
-    # 备份原文件（字节级一致，便于回滚）
-    if original:
-        bak = target.with_suffix(target.suffix + ".bak-stage42-rules")
-        _atomic_write_text(bak, original)
+    # 备份原文件（字节级一致 + UTC 时间戳不覆盖历史备份，便于回滚）
+    backup = None
+    if original_bytes:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+        bak = target.with_name(f"{target.name}.bak-{stamp}")
+        _atomic_write_bytes(bak, original_bytes)
+        backup = str(bak)
     # 显式 UTF-8、无 BOM 原子写入（禁止 Set-Content）
     _atomic_write_text(target, merged)
     return {"ok": True, "action": action, "path": str(target),
-            "bytes": len(merged.encode("utf-8"))}
+            "bytes": len(merged.encode("utf-8")), "backup": backup}
 
 
-def cmd_status(store, _args):
+def cmd_status(store, args):
     """插件详情页展示用的状态：条数、快照数、最近事实、上次回填时间。"""
     try:
         rows = store.conn.execute(
@@ -576,9 +586,9 @@ def cmd_status(store, _args):
         "recent": recent,
         "lastIngestAt": last_ingest_at,
         # 永久记忆上限与提醒
-        "permanentCount": store.permanent_count(),
+        "permanentCount": store.permanent_count(args.get("user_id") or DEFAULT_USER_ID),
         "permanentLimit": store.permanent_limit,
-        "warning": store.permanent_warning(),
+        "warning": store.permanent_warning(args.get("user_id") or DEFAULT_USER_ID),
     }
 
 

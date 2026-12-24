@@ -18,6 +18,11 @@ const React = {
     return [value, () => {}]
   },
   useEffect() {},
+  useRef: (() => {
+    const refs = []
+    let i = 0
+    return (initial) => (refs[i++] ??= { current: initial })
+  })(),
 }
 
 const fakeCtx = {
@@ -119,6 +124,42 @@ try {
       ' statsChildren=' + (statsWraps[0] ? statsWraps[0].children.length : 'NONE') +
       ' statsContent=' + statsContentOk + ' siblings=' + siblingsOk)
     ok = ok && statsOk && siblingsOk
+
+    // M3：函数式状态更新 + 请求序号防止乱序旧响应覆盖新状态
+    const origUseState = React.useState, origUseEffect = React.useEffect, origUseRef = React.useRef
+    const origFetch = globalThis.fetch, origSetTimeout = globalThis.setTimeout, origClearTimeout = globalThis.clearTimeout
+    try {
+      let cur = { phase: 'ready', payload: { ok: true, autoIngest: true, permanentLimit: 50 } }
+      React.useState = (init) => [cur, (v) => { cur = typeof v === 'function' ? v(cur) : v }]
+      React.useEffect = () => {}
+      const refs = []
+      let hookIdx = 0
+      React.useRef = (init) => { const i = hookIdx++; return (refs[i] ??= { current: init }) }
+      globalThis.setTimeout = () => 0
+      globalThis.clearTimeout = () => {}
+      const resolvers = []
+      globalThis.fetch = () => new Promise((resolve) => resolvers.push(resolve))
+      const jsonRes = (data) => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => data })
+      hookIdx = 0
+      const btn200 = findNode(ConfigPanel(wrapper.props), (n) => n.type === 'button' && String(n.children[0]) === '200')[0]
+      btn200.props.onClick()
+      hookIdx = 0
+      const btn100 = findNode(ConfigPanel(wrapper.props), (n) => n.type === 'button' && String(n.children[0]) === '100')[0]
+      btn100.props.onClick()
+      resolvers[1](jsonRes({ ok: true, permanentLimit: 100 }))
+      await new Promise((r) => origSetTimeout(r, 0))
+      resolvers[0](jsonRes({ ok: true, permanentLimit: 200 }))
+      await new Promise((r) => origSetTimeout(r, 0))
+      const seqOk = resolvers.length === 2 && cur.payload.permanentLimit === 100 &&
+        cur.limitSaved === true && cur.limitSaving === false
+      console.log('SCENE_REQUEST_SEQ: ' + (seqOk ? 'PASS' : 'FAIL') +
+        ' permanentLimit=' + cur.payload.permanentLimit + ' limitSaved=' + cur.limitSaved)
+      ok = ok && seqOk
+    } finally {
+      React.useState = origUseState; React.useEffect = origUseEffect
+      React.useRef = origUseRef
+      globalThis.fetch = origFetch; globalThis.setTimeout = origSetTimeout; globalThis.clearTimeout = origClearTimeout
+    }
   }
 } catch (e) { console.log('RENDER_ERR=' + String(e)); ok = false }
 

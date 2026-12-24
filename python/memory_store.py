@@ -558,7 +558,7 @@ class MemoryStore:
                 self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now,
                              metadata, strong=strong)
             if strong and action in ("added", "outdated"):
-                warning = self._check_permanent_limit(now, result_id)
+                warning = self._check_permanent_limit(now, result_id, user_id)
             self.conn.commit()
         except Exception:
             self.conn.rollback()
@@ -618,13 +618,13 @@ class MemoryStore:
             self.conn.execute("BEGIN IMMEDIATE")
         try:
             row = self.conn.execute(
-                "SELECT evidence, hits, expires_at FROM memories WHERE id=?", (mid,)
+                "SELECT evidence, hits, expires_at, scope_user_id FROM memories WHERE id=?", (mid,)
             ).fetchone()
             if not row or (row["evidence"] == "strong" and row["expires_at"] is None):
                 if commit:
                     self.conn.rollback()
                 return None  # 永久 strong 幂等或不存在
-            result = self._apply_touch(mid, row, now)
+            result = self._apply_touch(mid, row, now, row["scope_user_id"] or DEFAULT_USER_ID)
             if commit:
                 self.conn.commit()
             return result
@@ -633,9 +633,10 @@ class MemoryStore:
                 self.conn.rollback()
             raise
 
-    def _apply_touch(self, mid: str, row, now: int):
+    def _apply_touch(self, mid: str, row, now: int, user_id: Optional[str] = None):
         """在已持有写锁的事务内执行一次 hits+1 与 TTL 刷新。"""
         hits = (row["hits"] or 0) + 1
+        warning = None
         if hits >= STRONG_HITS:
             # 只有非 strong 的普通升级路径才转永久；过时的 strong 再次采纳不复活为永久。
             if row["evidence"] != "strong":
@@ -644,7 +645,11 @@ class MemoryStore:
                     "last_used_at=?, updated_at=? WHERE id=?",
                     (hits, now, now, mid),
                 )
-                expires = None
+                # 与 add() 共用同一上限守卫：回执升级超限时降级为 60 天 TTL strong。
+                warning = self._check_permanent_limit(now, mid, user_id)
+                expires = self.conn.execute(
+                    "SELECT expires_at FROM memories WHERE id=?", (mid,)
+                ).fetchone()["expires_at"]
             else:
                 expires = now + STALE_TTL_SECONDS
                 self.conn.execute(
@@ -660,7 +665,7 @@ class MemoryStore:
             )
         return {"id": mid, "hits": hits,
                 "evidence": "strong" if hits >= STRONG_HITS or row["evidence"] == "strong" else "weak",
-                "expires_at": expires}
+                "expires_at": expires, "warning": warning}
 
     def _delete_with_snapshot(self, mid: str, reason: str):
         """快照后删除一条记忆（hits 归零删除 / 容量淘汰共用，均可回滚）。"""
@@ -669,29 +674,34 @@ class MemoryStore:
             self._snapshot(reason, [full])
         self.conn.execute("DELETE FROM memories WHERE id=?", (mid,))
 
-    def permanent_count(self) -> int:
-        """永久记忆条数 = strong 且 expires_at IS NULL（未被取代）。"""
+    def permanent_count(self, user_id: Optional[str] = None) -> int:
+        """永久记忆条数 = 该用户 strong 且 expires_at IS NULL（未被取代）。"""
+        user_id = user_id or DEFAULT_USER_ID
         return self.conn.execute(
             "SELECT COUNT(*) FROM memories WHERE evidence='strong' AND expires_at IS NULL "
-            "AND superseded_by IS NULL"
+            "AND superseded_by IS NULL AND scope_user_id=?", (user_id,)
         ).fetchone()[0]
 
-    def permanent_warning(self) -> Optional[str]:
-        """距永久上限 5 条起提醒手动清理，避免误删。"""
-        remaining = self.permanent_limit - self.permanent_count()
+    def permanent_warning(self, user_id: Optional[str] = None) -> Optional[str]:
+        """距永久上限 5 条起提醒；已超限时同样提醒，不静默。"""
+        remaining = self.permanent_limit - self.permanent_count(user_id)
+        if remaining < 0:
+            return ("您的永久记忆已超出上限。请前往记忆管理后台手动清理不需要的记忆。"
+                    f"（当前上限 {self.permanent_limit}，超出 {-remaining} 条）")
         if 0 <= remaining <= PERMANENT_WARN_OFFSET:
             return ("您的永久记忆即将达到上限。请前往记忆管理后台手动清理不需要的记忆。"
                     f"（当前上限 {self.permanent_limit}，剩余 {remaining} 条）")
         return None
 
-    def _check_permanent_limit(self, now: int, new_id: str) -> Optional[str]:
-        """新写入 permanent 超限时：只把本次新条降级为带 TTL 的 strong，不删旧记忆。
+    def _check_permanent_limit(self, now: int, new_id: str,
+                               user_id: Optional[str] = None) -> Optional[str]:
+        """该条转为 permanent 超限时：只把本条降级为带 TTL 的 strong，不删旧记忆。
 
-        必须在 add() 的写事务内调用，返回警告文案；未超限返回 None。
+        add() 新增与 touch() 升级永久共用；必须在写事务内调用，返回警告文案。
         """
         # _insert 已执行，count 含本次新条：<= 上限才不降级（避免差一错误把第 limit 条降级）
-        if self.permanent_count() <= self.permanent_limit:
-            return self.permanent_warning()
+        if self.permanent_count(user_id) <= self.permanent_limit:
+            return self.permanent_warning(user_id)
         # 超限：新条降级为 60 天 TTL 的 strong（仍在库、可检索、会衰减）
         self.conn.execute(
             "UPDATE memories SET evidence='strong', expires_at=?, "
@@ -702,7 +712,7 @@ class MemoryStore:
         return (f"永久记忆已达上限 {self.permanent_limit}，新记忆已降级为 60 天 TTL 的 strong "
                 "（不删除任何旧记忆）。请前往记忆管理后台手动清理不需要的记忆。")
 
-    def sweep(self, now: int = None) -> dict:
+    def sweep(self, now: int = None, user_id: Optional[str] = None) -> dict:
         """双向衰减 sweep：
 
         - 任意记忆 TTL 到点且未召回 → hits-1 并重置窗口；
@@ -749,7 +759,7 @@ class MemoryStore:
                 "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL"
             ).fetchone()[0]
             warnings = []
-            total_warning = self.permanent_warning()
+            total_warning = self.permanent_warning(user_id)
             if total_warning:
                 warnings.append(total_warning)
             self.conn.commit()

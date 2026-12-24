@@ -12,13 +12,17 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from "no
 import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { runCheckpoint } from "./checkpoint.js";
 
 const execFileAsync = promisify(execFile);
 
 export const inject = ["tools", "systemPrompt", "webServer"];
 
-const HERE = resolve(new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+/** 把插件 moduleUrl 解析成真实目录：fileURLToPath 会做百分号解码，兼容含空格/中文的安装路径。 */
+export const resolvePluginDir = (moduleUrl) => resolve(fileURLToPath(new URL(".", moduleUrl)));
+
+const HERE = resolvePluginDir(import.meta.url);
 const CLI = join(HERE, "python", "cli.py");
 const DEFAULT_DB = "~/.dsh/long-term-memory/memories.sqlite";
 /** 插件详情页配置面板读取/切换开关用的本地路由。 */
@@ -547,11 +551,11 @@ export function apply(ctx, config) {
               // 无需重载即可读到新的 permanentLimit 等字段。
               const liveCfg = current();
               const result = await callCli(ctx, liveCfg, "status", {});
-              const rulesPath = cfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
-              const rules = await callCli(ctx, cfg, "rules_check", { path: rulesPath });
+              const rulesPath = liveCfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
+              const rules = await callCli(ctx, liveCfg, "rules_check", { path: rulesPath });
               send(res, {
                 ok: true,
-                autoIngest: Boolean(cfg.autoIngest),
+                autoIngest: Boolean(liveCfg.autoIngest),
                 rulesInstalled: Boolean(rules.installed),
                 rulesCurrent: Boolean(rules.current),
                 rulesPath,
@@ -585,8 +589,9 @@ export function apply(ctx, config) {
               catch { send(res, { ok: false, error: "BAD_JSON" }, 400); return; }
               // 一键安装 AGENTS.md 使用规则（幂等、带哨兵、自动备份）。
               if (body.action === "install_rules") {
-                const rulesPath = cfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
-                const result = await callCli(ctx, cfg, "rules_install", { path: rulesPath });
+                const liveCfg = current();
+                const rulesPath = liveCfg.rulesPath || join(homedir(), ".dsh", "AGENTS.md");
+                const result = await callCli(ctx, liveCfg, "rules_install", { path: rulesPath });
                 send(res, { ok: true, ...result });
                 return;
               }

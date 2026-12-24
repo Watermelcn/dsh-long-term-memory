@@ -2,6 +2,9 @@
 // 用伪 ctx 注入 configEditor，抓 ROUTE handler 直接喂 req/res，
 // 证明：50/100/200 写回 profile、非法值与无 Origin 被拒、autoIngest 原有开关不回归。
 import { Readable } from 'node:stream'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const ROUTE = '/plugins/long-term-memory/status'
 
@@ -83,6 +86,31 @@ if (routeNoEditor) await routeNoEditor.handler(postReq({ permanentLimit: 200 }),
 const noEditorOk = String(resNoEditor.body || '').includes('NO_CONFIG_EDITOR')
 console.log('no_config_editor: ' + (noEditorOk ? 'PASS' : 'FAIL') + ' (' + resNoEditor.body + ')')
 allOk = allOk && noEditorOk
+
+// M1：configEditor 原地更新配置后，GET 必须读回实时值，而非 effect 捕获时的旧值。
+const td = mkdtempSync(join(tmpdir(), 'ltm-m1-'))
+try {
+  const { ctx: ctxLive, registered: regLive } = makeCtx(true)
+  const liveCfg = { autoIngest: true, permanentLimit: 50, dbPath: join(td, 't.sqlite') }
+  try { mod.apply(ctxLive, liveCfg) } catch (e) { console.log('APPLY_ERR_LIVE=' + String(e)) }
+  const liveRoute = regLive.find((r) => r.path === ROUTE)
+  liveCfg.autoIngest = false
+  liveCfg.permanentLimit = 200
+  const req = Readable.from([])
+  req.method = 'GET'
+  req.url = ROUTE
+  req.headers = { origin: 'http://127.0.0.1:64675' }
+  const res = mockRes()
+  if (liveRoute) await liveRoute.handler(req, res)
+  let data = {}
+  try { data = JSON.parse(String(res.body || '{}')) } catch {}
+  const liveOk = data.autoIngest === false && data.permanentLimit === 200
+  console.log('get_uses_live_cfg: ' + (liveOk ? 'PASS' : 'FAIL') +
+    ' autoIngest=' + data.autoIngest + ' permanentLimit=' + data.permanentLimit)
+  allOk = allOk && liveOk
+} finally {
+  rmSync(td, { recursive: true, force: true })
+}
 
 console.log('PERMANENT_LIMIT_UI_SUMMARY=' + (allOk ? 'ALL_PASS' : 'SOME_FAIL'))
 process.exit(allOk ? 0 : 1)

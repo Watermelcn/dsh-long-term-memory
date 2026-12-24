@@ -14,6 +14,9 @@ const tests = [
   'test_permanent_limit_ui.mjs',
   'test_restore_logic.py',
   'test_search_observability.py',
+  'test_permanent_limit_store.py',
+  'test_rules_backup.py',
+  'test_cli_path.mjs',
 ];
 let failed = 0;
 for (const t of tests) {

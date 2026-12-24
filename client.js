@@ -211,8 +211,21 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => { load() }, [load])
 
+      // 请求序号 + 可取消刷新定时器用 ref 跨渲染共享：并发点击时旧响应不得覆盖新状态，
+      // 组件卸载时清理定时器，避免对已卸载实例 setState。
+      const seqRef = React.useRef(0)
+      const timerRef = React.useRef(null)
+      const scheduleRefresh = (delay) => {
+        if (timerRef.current) clearTimeout(timerRef.current)
+        timerRef.current = setTimeout(() => { timerRef.current = null; load() }, delay)
+      }
+      React.useEffect(() => () => {
+        if (timerRef.current) clearTimeout(timerRef.current)
+      }, [])
+
       const toggle = () => {
         const cur = state.payload && state.payload.autoIngest
+        const seq = ++seqRef.current
         setState((s) => ({ ...s, saving: true }))
         requestJson(ROUTE, {
           method: 'POST',
@@ -220,15 +233,21 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({ autoIngest: !cur }),
         })
           .then((payload) => {
+            if (seq !== seqRef.current) return
             if (payload.ok) {
               // 普通字段编辑会触发插件重载，稍后重新读取真实状态
-              setState({ phase: 'ready', payload: { ...state.payload, autoIngest: payload.autoIngest }, saved: true, saving: false })
-              setTimeout(load, 1500)
+              setState((s) => ({ ...s, phase: 'ready',
+                payload: { ...(s.payload || {}), autoIngest: payload.autoIngest }, saved: true, saving: false }))
+              scheduleRefresh(1500)
             } else {
-              setState({ phase: 'ready', payload: state.payload, saveError: payload.error || t('saveFailed'), saving: false })
+              setState((s) => ({ ...s, phase: 'ready', payload: s.payload,
+                saveError: payload.error || t('saveFailed'), saving: false }))
             }
           })
-          .catch((error) => setState({ phase: 'ready', payload: state.payload, saveError: String(error), saving: false }))
+          .catch((error) => {
+            if (seq !== seqRef.current) return
+            setState((s) => ({ ...s, phase: 'ready', payload: s.payload, saveError: String(error), saving: false }))
+          })
       }
 
       const LIMIT_OPTIONS = [50, 100, 200]
@@ -236,6 +255,7 @@ window.__ModuleLoader__.load({
         if (!LIMIT_OPTIONS.includes(value)) return
         const cur = state.payload && Number(state.payload.permanentLimit)
         if (cur === value) return
+        const seq = ++seqRef.current
         setState((s) => ({ ...s, limitSaving: true, limitSaved: false, limitError: null }))
         requestJson(ROUTE, {
           method: 'POST',
@@ -243,17 +263,25 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({ permanentLimit: value }),
         })
           .then((payload) => {
+            if (seq !== seqRef.current) return
             if (payload.ok) {
-              setState({ phase: 'ready', payload: { ...state.payload, permanentLimit: payload.permanentLimit }, limitSaved: true, limitSaving: false })
-              setTimeout(load, 1500)
+              setState((s) => ({ ...s, phase: 'ready',
+                payload: { ...(s.payload || {}), permanentLimit: payload.permanentLimit }, limitSaved: true, limitSaving: false }))
+              scheduleRefresh(1500)
             } else {
-              setState({ phase: 'ready', payload: state.payload, limitError: payload.error || t('saveFailed'), limitSaving: false })
+              setState((s) => ({ ...s, phase: 'ready', payload: s.payload,
+                limitError: payload.error || t('saveFailed'), limitSaving: false }))
             }
           })
-          .catch((error) => setState({ phase: 'ready', payload: state.payload, limitError: String(error), limitSaving: false }))
+          .catch((error) => {
+            if (seq !== seqRef.current) return
+            setState((s) => ({ ...s, phase: 'ready', payload: s.payload,
+              limitError: String(error), limitSaving: false }))
+          })
       }
 
       const installRules = () => {
+        const seq = ++seqRef.current
         setState((s) => ({ ...s, rulesSaving: true }))
         requestJson(ROUTE, {
           method: 'POST',
@@ -261,15 +289,19 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({ action: 'install_rules' }),
         })
           .then((payload) => {
+            if (seq !== seqRef.current) return
             if (payload.ok) {
               setState((s) => ({ ...s, rulesSaving: false, rulesSaved: true,
                 payload: { ...s.payload, rulesInstalled: true, rulesCurrent: true } }))
-              setTimeout(load, 800)
+              scheduleRefresh(800)
             } else {
               setState((s) => ({ ...s, rulesSaving: false, saveError: payload.error || t('saveFailed') }))
             }
           })
-          .catch((error) => setState((s) => ({ ...s, rulesSaving: false, saveError: String(error) })))
+          .catch((error) => {
+            if (seq !== seqRef.current) return
+            setState((s) => ({ ...s, rulesSaving: false, saveError: String(error) }))
+          })
       }
 
       // 记忆管理后台——分页列表 + 二次确认删除。
