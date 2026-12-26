@@ -9,6 +9,7 @@
  * 本模块只依赖 node: 内置模块，可被测试脚本直接 import 调用。
  */
 import { zstdDecompressSync } from "node:zlib";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, unlinkSync, mkdirSync, statSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { homedir } from "node:os";
@@ -191,5 +192,129 @@ export async function runCheckpoint(config, ingestFn, opts = {}) {
       report.failures.push(String(error?.message ?? error));
     }
   }
+  return report;
+}
+
+// ---- 空闲补扫（阶段78）：独立游标 + 每日预算，不改现有 checkpoint_state.json 结构 ----
+// 元数据单独落 checkpoint_backfill_state.json：会话标识只存 sha256 前 16 位，
+// 不含路径/原文/会话 id；预算按 UTC 日历日计数，只落数字。
+const backfillStatePath = (config) => join(dirname(statePath(config)), "checkpoint_backfill_state.json");
+const utcDay = () => new Date().toISOString().slice(0, 10);
+const hashKey = (key) => createHash("sha256").update(key).digest("hex").slice(0, 16);
+const atomicWriteJson = (p, obj) => {
+  mkdirSync(dirname(p), { recursive: true });
+  const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
+    renameSync(tmp, p);
+  } finally {
+    if (existsSync(tmp)) unlinkSync(tmp);
+  }
+};
+const mtimeFresh = (mtimes, key, mtimeMs) =>
+  typeof mtimes[key] === "number" && Math.abs(mtimes[key] - mtimeMs) < 1;
+
+/** 列出待补扫候选（按 mtime 倒序）：先 statSync 筛选，仅对变动会话解压。不写盘、不调 LLM。 */
+function backfillCandidates(config, root) {
+  const ckpt = loadState(statePath(config));
+  const bf = loadState(backfillStatePath(config));
+  const mtimes = bf.mtimes && typeof bf.mtimes === "object" ? bf.mtimes : {};
+  const files = findSessionLogs(root).sort((a, b) => {
+    try { return statSync(b).mtimeMs - statSync(a).mtimeMs; } catch { return 0; }
+  });
+  const candidates = [];
+  for (const file of files) {
+    const key = relative(root, file);
+    let mtimeMs;
+    try { mtimeMs = statSync(file).mtimeMs; } catch { continue; }
+    const watermark = ckpt[key];
+    if (watermark !== undefined && mtimeFresh(mtimes, hashKey(key), mtimeMs)) continue;
+    const parsed = readLog(file);
+    if (!parsed || parsed.maxSeq < 0) continue;
+    if (watermark === undefined) { candidates.push({ key, mtimeMs, parsed }); continue; }
+    if (parsed.messages.some((m) => m.seq > watermark)) candidates.push({ key, mtimeMs, parsed });
+  }
+  return { candidates, examined: files.length, bf };
+}
+
+/** 轻量积压探测：供空闲调度器判断「待处理积压 > 0」，只读不写。 */
+export function probePending(config, opts = {}) {
+  const root = opts.root ?? config.checkpointSessionRoot ?? SESSION_ROOT;
+  const { candidates, examined } = backfillCandidates(config, root);
+  return { pending: candidates.length, examined };
+}
+
+/** 空闲补扫：串行处理积压会话（默认 5 会话 × 40 条），每日 UTC 日历日 4000 条硬预算。 */
+export async function runBackfill(config, ingestFn, opts = {}) {
+  const root = opts.root ?? config.checkpointSessionRoot ?? SESSION_ROOT;
+  const batchSize = Math.max(1, Math.min(80, Number(config.checkpointBatchSize) || 40));
+  const maxPerRun = Math.max(1, Math.min(20, Number(config.checkpointBackfillSessions) || 5));
+  const dailyLimit = Math.max(1, Number(config.checkpointBackfillDailyBudget) || 4000);
+  const sp = statePath(config);
+  const bp = backfillStatePath(config);
+  const state = loadState(sp);
+  const { candidates, examined, bf } = backfillCandidates(config, root);
+  const day = utcDay();
+  const saved = bf.budget && bf.budget.date === day ? bf.budget : {};
+  const budget = {
+    date: day,
+    messages: Math.max(0, Number(saved.messages) || 0),
+    batches: Math.max(0, Number(saved.batches) || 0),
+    limit: dailyLimit,
+  };
+  const mtimes = bf.mtimes && typeof bf.mtimes === "object" ? { ...bf.mtimes } : {};
+  const report = {
+    sessions: examined, pending: candidates.length, ingested: 0, facts: 0, added: 0,
+    skipped: 0, failures: [], budgetExhausted: budget.messages >= dailyLimit,
+    budget: { ...budget },
+  };
+  if (report.budgetExhausted) return report;
+
+  for (const c of candidates) {
+    if (report.ingested + report.skipped >= maxPerRun) break;
+    if (budget.messages >= dailyLimit) { report.budgetExhausted = true; break; }
+    const watermark = state[c.key];
+    let toIngest;
+    if (watermark === undefined) {
+      toIngest = c.parsed.messages.slice(-batchSize);
+    } else {
+      const fresh = c.parsed.messages.filter((m) => m.seq > watermark);
+      toIngest = fresh.slice(0, batchSize);
+    }
+    const remaining = dailyLimit - budget.messages;
+    const truncated = toIngest.length > remaining;
+    if (truncated) toIngest = toIngest.slice(0, remaining);
+    if (!toIngest.length) { report.budgetExhausted = true; break; }
+    const newWatermark = toIngest[toIngest.length - 1].seq;
+    const freshCount = watermark === undefined
+      ? c.parsed.messages.length
+      : c.parsed.messages.filter((m) => m.seq > watermark).length;
+    try {
+      const result = await ingestFn(
+        toIngest.map((m) => ({ role: m.role, text: m.text })),
+        c.key
+      );
+      if (result?.error) throw new Error(result.error);
+      report.ingested++;
+      report.facts += result?.extracted ?? 0;
+      report.added += result?.added ?? 0;
+      state[c.key] = newWatermark;
+      atomicWriteJson(sp, state);
+      budget.messages += toIngest.length;
+      budget.batches += 1;
+      // 仅当本批吃完了当前所有新消息才缓存 mtime；否则保留候选，下轮继续消化长尾。
+      // 仅当本批吃完了当前所有新消息（或首次尾部采样已推到 maxSeq）才缓存 mtime。
+      if (watermark === undefined || freshCount <= toIngest.length) mtimes[hashKey(c.key)] = c.mtimeMs;
+      atomicWriteJson(bp, { budget, mtimes });
+      if (truncated || budget.messages >= dailyLimit) {
+        report.budgetExhausted = true;
+        break;
+      }
+    } catch (error) {
+      report.skipped++; // 失败不动 watermark / mtimes / 预算，下轮重试
+      report.failures.push(String(error?.message ?? error));
+    }
+  }
+  report.budget = { ...budget };
   return report;
 }

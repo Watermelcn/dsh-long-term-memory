@@ -13,7 +13,7 @@ import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { runCheckpoint } from "./checkpoint.js";
+import { runCheckpoint, probePending, runBackfill } from "./checkpoint.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -64,6 +64,10 @@ const DEFAULTS = {
   maxSessionsPerRun: 3,           // 每轮最多处理几个会话（摊薄 LLM 账单）
   checkpointIntervalMinutes: 30,  // 定时兜底周期（分钟）
   checkpointDebounceSeconds: 20,  // turn/end 后延迟合并触发（秒）
+  // 空闲补扫：有待处理积压 AND 连续空闲 >= 180s 时每 180s 激活一次（串行 5 会话 × 40 条）
+  checkpointBackfillIdleSeconds: 180,
+  checkpointBackfillSessions: 5,
+  checkpointBackfillDailyBudget: 4000, // 每日 UTC 日历日补扫消息条数硬上限
   // LLM 后端：host 桥接复用 DSH 自带模型订阅，不另存 key
   llmBackend: "host",             // host=经宿主 ctx.llm 桥接/ custom=自带服务
   llmModel: "hy4flash",           // 宿主通道下的模型 id（custom 下为该服务模型 id）
@@ -407,7 +411,7 @@ export function apply(ctx, config) {
   // 所以事件漏发/重发都不会重复抽取。定时兜底保证无人触发时也能推进。
   // 共享调度器句柄——详情页切开关后立即触发一次回填，
   // 不必等下一次 turn/end 或 30 分钟定时兜底。
-  const runtime = { tick: null, lastTick: null };
+  const runtime = { tick: null, lastTick: null, lastBackfill: null };
   // 修复：autoIngest 检查放进 tick() 而非 effect 入口。
   // 详情页 configEditor.edit 可能只原地更新 config、不重载插件；
   // 入口 early-return 会让调度器永远注册不起来（本次开关失效的根因）。
@@ -415,7 +419,9 @@ export function apply(ctx, config) {
     let debounceTimer = null;
     let periodicTimer = null;
     let bootTimer = null;
+    let backfillTimer = null;
     let running = false;
+    let lastActivityAt = Date.now();
 
     const tick = async () => {
       if (running) return;            // 串行：上一次没跑完就跳过本次
@@ -461,13 +467,15 @@ export function apply(ctx, config) {
     };
 
     const onTurnEnd = () => schedule();
+    const onActivity = () => { lastActivityAt = Date.now(); };
     const onStatus = (_agent, status) => {
       // 只在 agent 进入空闲/完成时调度，避免每步都触发
       const s = typeof status === "string" ? status : status?.kind ?? status?.state ?? "";
+      if (!/idle|done|complete|finished|end|stopped/i.test(s)) onActivity();
       if (/idle|done|complete|finished|end|stopped/i.test(s)) schedule();
     };
 
-    try { ctx.on("turn/end", onTurnEnd); } catch { /* 事件不存在则忽略 */ }
+    try { ctx.on("turn/end", () => { onActivity(); onTurnEnd(); }); } catch { /* 事件不存在则忽略 */ }
     try { ctx.on("agent/status", onStatus); } catch { /* 事件不存在则忽略 */ }
 
     const mins = Math.max(1, Number(current().checkpointIntervalMinutes) || 30);
@@ -478,11 +486,50 @@ export function apply(ctx, config) {
     bootTimer = setTimeout(() => tick(), 15 * 1000);
     if (typeof bootTimer?.unref === "function") bootTimer.unref();
 
-    log(`写入自动化调度器已注册：autoIngest=${current().autoIngest} interval=${mins}min debounce=${current().checkpointDebounceSeconds}s`);
+    // 空闲补扫：轻量积压探测 -> 空闲达标 -> 串行补扫（与实时 tick 共用 running 锁）
+    const tryBackfill = async () => {
+      if (running) return;
+      const cfg = current();
+      if (!cfg.autoIngest) return;
+      const idleSecs = Math.max(30, Number(cfg.checkpointBackfillIdleSeconds) || 180);
+      if (Date.now() - lastActivityAt < idleSecs * 1000) return;
+      running = true;
+      try {
+        const probe = probePending(cfg);
+        if (!probe.pending) return;
+        const report = await runBackfill(cfg, async (messages, sessionKey) => {
+          try {
+            return await callCli(ctx, cfg, "ingest", {
+              messages,
+              session_key: sessionKey,
+              user_id: cfg.userId,
+            });
+          } catch (error) {
+            return { error: safeError(error) };
+          }
+        });
+        runtime.lastBackfill = { at: Date.now(), pending: probe.pending, report };
+        if (report.ingested || report.skipped) {
+          log(`空闲补扫: pending=${probe.pending} ingested=${report.ingested} facts=${report.facts} added=${report.added} budget=${report.budget.messages}/${report.budget.limit} exhausted=${report.budgetExhausted}`);
+        }
+      } catch (error) {
+        runtime.lastBackfill = { at: Date.now(), status: "error", error: safeError(error) };
+        warn("空闲补扫失败：" + safeError(error));
+      } finally {
+        running = false;
+      }
+    };
+    const idleSecs = Math.max(30, Number(current().checkpointBackfillIdleSeconds) || 180);
+    backfillTimer = setInterval(tryBackfill, idleSecs * 1000);
+    if (typeof backfillTimer?.unref === "function") backfillTimer.unref();
+
+    log(`写入自动化调度器已注册：autoIngest=${current().autoIngest} interval=${mins}min debounce=${current().checkpointDebounceSeconds}s backfillIdle=${idleSecs}s backfillBudget=${current().checkpointBackfillDailyBudget}条/日`);
     return () => {
       runtime.tick = null;
+      runtime.lastBackfill = null;
       if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
       if (periodicTimer) { clearInterval(periodicTimer); periodicTimer = null; }
+      if (backfillTimer) { clearInterval(backfillTimer); backfillTimer = null; }
       if (bootTimer) clearTimeout(bootTimer);
     };
   }, "long-term-memory: auto ingest scheduler");
