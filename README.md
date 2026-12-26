@@ -154,7 +154,7 @@ apiKeyEnv: MINIMAX_API_KEY
 
 ## 证据分级与生命周期
 
-- 普通写入为弱证据（weak，hits=0，15 天 TTL）；`memory_add(explicit:true)` 直接写强证据
+- 普通写入为弱证据（weak，hits=0，30 天 TTL）；`memory_add(explicit:true)` 直接写强证据
   （strong，永久，无 TTL），用于用户明确要求记住的事实。
 - 被 `memory_search` 召回且本轮回答实际引用/转述时，通过 `memory_used` 回执，hits+1 并刷新
   TTL；累计 3 次升级为永久 strong（`expires_at IS NULL`），不再衰减/删除。

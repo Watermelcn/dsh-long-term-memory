@@ -31,9 +31,9 @@ DIM = 1024
 # 双向 hits 衰减模型：
 # - 召回（memory_used 回执 / 再次提及）hits+1：0→1→2→3；
 # - TTL 到期未召回 hits-1：3→2→1→0；**hits 从 1 降到 0 直接快照删除**，无等待期。
-# - weak（hits 0/1/2）TTL 15 天；strong 带 TTL（outdated/超限降级）TTL 60 天；
+# - weak（hits 0/1/2）TTL 30 天；strong 带 TTL（outdated/超限降级）TTL 60 天；
 #   永久 strong（hits=3 且 expires_at IS NULL）无 TTL，不衰减，计永久上限。
-EVIDENCE_TTL_SECONDS = 15 * 24 * 3600    # weak 记忆 15 天未召回 → hits-1
+EVIDENCE_TTL_SECONDS = 30 * 24 * 3600    # weak 记忆 30 天未召回 → hits-1
 STALE_TTL_SECONDS = 60 * 24 * 3600       # 过时/降级 strong 60 天未召回 → hits-1
 SNAPSHOT_TTL_SECONDS = 60 * 24 * 3600    # 快照与 superseded 历史行 60 天后清理（UTC）
 STRONG_HITS = 3                          # 召回并采纳（memory_used）或再次提及 +1 到此即永久
@@ -716,8 +716,8 @@ class MemoryStore:
         """双向衰减 sweep：
 
         - 任意记忆 TTL 到点且未召回 → hits-1 并重置窗口；
-          weak 重置 15 天，带 TTL 的 strong（过时/超限降级）重置 60 天；
-        - **hits 从 1 降到 0 → 直接快照删除**（无 15 天等待期）；
+          weak 重置 30 天，带 TTL 的 strong（过时/超限降级）重置 60 天；
+        - **hits 从 1 降到 0 → 直接快照删除**（无 30 天等待期）；
         - 永久 strong（expires_at IS NULL）无 TTL，永不衰减；
         - 不按总量自动淘汰（避免误删）；永久上限只提醒+新条降级，不删旧记忆。
         """

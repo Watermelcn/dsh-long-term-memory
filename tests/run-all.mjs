@@ -20,6 +20,7 @@ const tests = [
   'test_rules_backup.py',
   'test_cli_path.mjs',
   'test_backfill.mjs',
+  'test_ttl_30d.py',
 ];
 let failed = 0;
 for (const t of tests) {

@@ -535,7 +535,7 @@ export function apply(ctx, config) {
   }, "long-term-memory: auto ingest scheduler");
 
   // ---- 证据分级 TTL 清理 ----
-  // 每天一次淘汰 14 天无活跃的 weak（写快照可回滚）；与 autoIngest 无关，
+  // 每天一次淘汰 30 天无活跃的 weak（写快照可回滚）；与 autoIngest 无关，
   // 即使关闭自动回填也维护库容量。启动后延迟 60s 跑首轮。
   ctx.effect(() => {
     const run = async () => {

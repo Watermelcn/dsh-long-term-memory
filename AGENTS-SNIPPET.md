@@ -16,7 +16,7 @@
 - 检索为空时：工具已提示不编造；不每轮复述「记忆库中没有相关记录」，仅当用户明确指向过往而为空时如实告知。
 
 ### 回执与写入
-- **引用要回执**：回答若引用 / 转述了 `memory_search` 返回条目中的内容，必须调用 `memory_used` 回执这些条目的 id（最多 20 个）。仅检索到但没引用不要回执。回执与 `add` 命中重复内容才会 `touch`（hits+1、刷新 TTL）；weak 满 3 次转永久 strong，永久 strong 不再计数、永不衰减。weak 15 天、带 TTL 的过时 / 降级 strong 60 天未召回即 hits-1，降到 0 当次快照删除——只检索不回执不会续期。
+- **引用要回执**：回答若引用 / 转述了 `memory_search` 返回条目中的内容，必须调用 `memory_used` 回执这些条目的 id（最多 20 个）。仅检索到但没引用不要回执。回执与 `add` 命中重复内容才会 `touch`（hits+1、刷新 TTL）；weak 满 3 次转永久 strong，永久 strong 不再计数、永不衰减。weak 30 天、带 TTL 的过时 / 降级 strong 60 天未召回即 hits-1，降到 0 当次快照删除——只检索不回执不会续期。
 - **写入明确事实**：用户明确说「记住 X」→ `memory_add`（content=X，explicit:true）；用户说「忘掉 X」→ 先 `memory_search` 找到 id 再 `memory_delete`；用户说「之前那条改成 Y」→ 先 `memory_search` 找到 id 再 `memory_update`。
 - **偏好主动记**：用户明确告知的偏好 / 约定 / 待确认，若记忆库里没有，主动 `memory_add`（不传 `explicit`，默认 weak；只有用户亲口说「记住 X」才传 `explicit:true`）。
 - **冲突以当前为准**：用户当前说法与记忆冲突时以当前对话为准；确认偏好真变了就 `memory_update` 修正。

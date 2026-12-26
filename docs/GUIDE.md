@@ -7,7 +7,7 @@
 整个记忆库塞进上下文。使用规则由详情页「安装 / 更新规则」写入 `~/.dsh/AGENTS.md`，
 agent 才会主动检索（否则功能等于无效）。
 
-**证据分级（双向 hits）**：普通写入为 weak（hits=0，15 天 TTL）；`memory_add(explicit:true)`
+**证据分级（双向 hits）**：普通写入为 weak（hits=0，30 天 TTL）；`memory_add(explicit:true)`
 直接写永久 strong。被召回且回答实际引用/转述时用 `memory_used` 回执，hits+1（0→1→2→3）
 并刷新 TTL；TTL 到期未被召回 hits-1（3→2→1→0），降到 0 直接快照删除。hits=3 升永久
 strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 带 60 天 TTL，仍按同样
