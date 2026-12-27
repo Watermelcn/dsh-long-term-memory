@@ -77,4 +77,29 @@ let v3 = validateSchemaValue(addSchema, resultBad);
 if (v3.length === 0) { console.error('FAIL场景C: 校验器应拒绝 warning=null 但未拒绝'); process.exit(1); }
 console.log('SCENARIO_C_OK: 未修复时 warning=null 确实被拒绝 → 修复必要');
 
+// 阶段87 M5：阶段85/86 新增的 ok / status 字段必须同时在注册 schema 中声明
+const searchTool = registered.find((t) => t.name === 'memory_search');
+const searchSchema = searchTool?.output?.schema;
+if (addSchema.properties?.ok?.type !== 'boolean' || searchSchema?.properties?.status?.type !== 'string') {
+  console.error('FAIL: output schema 未声明 ok / status'); process.exit(1);
+}
+const okAdd = sanitizeToolResult({ ok: true, action: 'added', id: 'abc123', similarity: 0.1,
+  detail: 'new', evidence: 'weak', hits: 0, warning: null });
+let v4 = validateSchemaValue(addSchema, okAdd);
+if (v4.length) { console.error('FAIL场景D: ' + v4.join('; ')); process.exit(1); }
+const blockedAdd = sanitizeToolResult({ ok: false, error: 'SENSITIVE_CONTENT_BLOCKED',
+  action: 'blocked', detail: '禁写' });
+let v5 = validateSchemaValue(addSchema, blockedAdd);
+if (v5.length) { console.error('FAIL场景E: ' + v5.join('; ')); process.exit(1); }
+for (const status of ['OK', 'EMPTY', 'BACKEND_UNAVAILABLE']) {
+  const payload = sanitizeToolResult(status === 'OK'
+    ? { status, found: true, hits: [{ id: 'abcdef12', content: 'x', score: 0.8,
+        kind: 'project', updated_at: 0, evidence: 'weak', adopted: 0 }] }
+    : { status, found: false, hits: [], note: '...',
+        ...(status === 'BACKEND_UNAVAILABLE' ? { error: 'RuntimeError' } : {}) });
+  const v = validateSchemaValue(searchSchema, payload);
+  if (v.length) { console.error('FAIL场景F(' + status + '): ' + v.join('; ')); process.exit(1); }
+}
+console.log('SCHEMA_M5_OK: ok / status 与三分支均通过注册 schema');
+
 console.log('ALL_TESTS_PASS');

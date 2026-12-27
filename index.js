@@ -274,6 +274,7 @@ const toolDefs = [
     schema: {
       type: "object", additionalProperties: false,
       properties: {
+        ok: { type: "boolean" },
         action: { type: "string" }, id: { type: "string" },
         similarity: { type: "number" }, detail: { type: "string" },
         evidence: { type: "string" }, hits: { type: "number" },
@@ -298,6 +299,7 @@ const toolDefs = [
     schema: {
       type: "object", additionalProperties: false,
       properties: {
+        status: { type: "string" },
         found: { type: "boolean" },
         hits: {
           type: "array",
@@ -341,7 +343,7 @@ const toolDefs = [
   },
   {
     name: "memory_update",
-    description: "按记忆 id 更新内容。用户说「之前那条改成 Y」或确认偏好变化时，先用 memory_search 找到 id，再调此工具。",
+    description: "按记忆 id 更新内容。用户说「之前那条改成 Y」或确认偏好变化时，先用 memory_search 找到 id，再调此工具。与抽取侧共用同一敏感/隐私禁写清单（密钥/Token/密码/cookie/会话 id/uid/昵称/邮箱/手机号/请求 URL/凭据路径一律不得写入），更新同样不得写入敏感原值。",
     parameters: {
       id: { type: "string", description: "要更新的记忆 id（来自 memory_search）。" },
       content: { type: "string", description: "新的内容。" },
