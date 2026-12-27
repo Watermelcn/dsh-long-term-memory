@@ -2,6 +2,26 @@
 
 本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
 
+## [1.3.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.2.1...v1.3.0) (2026-12-27)
+
+### ✨ 新功能
+
+* weak 记忆首期 TTL 从 15 天延长到 30 天并统一文档口径 ([2d7ab2f](https://github.com/Watermelcn/dsh-long-term-memory/commit/2d7ab2f1dee961ea8ce54e8bb0913742a01eb003))
+* 空闲时段按积压探测补扫并加每日 4000 条预算 ([e5cd0ce](https://github.com/Watermelcn/dsh-long-term-memory/commit/e5cd0ce77a81888aa515934cd97256bedaa94735))
+
+### 🐛 修复
+
+* outdated 旧条立即退出召回并区分检索后端故障 ([a599187](https://github.com/Watermelcn/dsh-long-term-memory/commit/a5991872fff9d2151d298aa7ea414a79ce8509ce))
+* 封住 memory_update 隐私侧门 ([e1c4ee0](https://github.com/Watermelcn/dsh-long-term-memory/commit/e1c4ee0aefb990103ac98c89859c3f20c61c03e7))
+* 放行跨项目经验中的通用命令与版本标识并同步口径 ([615e689](https://github.com/Watermelcn/dsh-long-term-memory/commit/615e68922e44803ccdbd992f41c3bc5af24c32c0))
+* 补全 tool output schema 的 ok/status 声明 ([734017e](https://github.com/Watermelcn/dsh-long-term-memory/commit/734017e10633434aa34e23d9b4cd3edbc70c7d36))
+* 补齐写入侧敏感禁写红线与显式记忆升格语义 ([7ea905b](https://github.com/Watermelcn/dsh-long-term-memory/commit/7ea905b4438f432c5058dd3cd0751e6f8cd64d3e))
+* 重写记忆抽取提示词并补敏感兜底与 LLM 观测 ([91cecf1](https://github.com/Watermelcn/dsh-long-term-memory/commit/91cecf102086fa184f8fc04435d5c47a349de031))
+
+### 📝 文档
+
+* 修正详情页与 README 残留的 30/50/100 旧档位文案 ([b317467](https://github.com/Watermelcn/dsh-long-term-memory/commit/b3174671493c1d781fe682d322b104d25f18daa2))
+
 ## [1.2.1](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.2.0...v1.2.1) (2026-12-24)
 
 ## [1.2.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.1.0...v1.2.0) (2026-12-24)
