@@ -423,9 +423,7 @@ export function apply(ctx, config) {
     let debounceTimer = null;
     let periodicTimer = null;
     let bootTimer = null;
-    let backfillTimer = null;
     let running = false;
-    let lastActivityAt = Date.now();
     let backfillScheduler = null;
 
     const tick = async () => {

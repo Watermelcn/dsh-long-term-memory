@@ -59,40 +59,48 @@ export function createIdleBackfillScheduler({
     const cfg = getConfig();
     if (!cfg?.autoIngest) { recordSkip("disabled"); return; }
     if (getRunning()) { pendingAfterLock = true; recordSkip("running"); return; }
-    let probeResult;
     try {
-      probeResult = probe(cfg);
-    } catch (error) {
-      const msg = String(error?.message ?? error);
-      recordSkip("probe-error", { error: msg });
-      warn("积压增量补扫探测失败：" + msg);
-      return;
-    }
-    if (probeResult?.budgetExhausted) {
-      recordSkip("budget-exhausted", { budget: probeResult.budget });
-      return;
-    }
-    if (!probeResult?.pending) {
-      recordSkip("no-pending", { examined: probeResult?.examined ?? 0 });
-      return;
-    }
-    try {
-      const report = await backfill(cfg, probeResult);
-      state.lastBackfill = {
-        at: now(),
-        status: report?.error ? "error" : "done",
-        pending: probeResult.pending,
-        skipReason: null,
-        report,
-      };
-      state.lastBackfillSkip = null;
-      if (report?.ingested || report?.skipped) {
-        log(`积压增量补扫: pending=${probeResult.pending} ingested=${report.ingested} facts=${report.facts} added=${report.added} budget=${report.budget?.messages}/${report.budget?.limit} exhausted=${Boolean(report.budgetExhausted)}`);
+      let probeResult;
+      try {
+        probeResult = probe(cfg);
+      } catch (error) {
+        const msg = String(error?.message ?? error);
+        recordSkip("probe-error", { error: msg });
+        warn("积压增量补扫探测失败：" + msg);
+        return;
       }
-    } catch (error) {
-      const msg = String(error?.message ?? error);
-      state.lastBackfill = { at: now(), status: "error", pending: probeResult.pending, error: msg };
-      warn("积压增量补扫失败：" + msg);
+      if (probeResult?.budgetExhausted) {
+        recordSkip("budget-exhausted", { budget: probeResult.budget });
+        return;
+      }
+      if (!probeResult?.pending) {
+        recordSkip("no-pending", { examined: probeResult?.examined ?? 0 });
+        return;
+      }
+      try {
+        const report = await backfill(cfg, probeResult);
+        const failures = report?.failures?.length ?? 0;
+        state.lastBackfill = {
+          at: now(),
+          status: report?.error || failures ? "error" : "done",
+          pending: probeResult.pending,
+          failures,
+          skipReason: null,
+          report,
+        };
+        state.lastBackfillSkip = null;
+        if (report?.ingested || report?.skipped) {
+          log(`积压增量补扫: pending=${probeResult.pending} ingested=${report.ingested} facts=${report.facts} added=${report.added} budget=${report.budget?.messages}/${report.budget?.limit} exhausted=${Boolean(report.budgetExhausted)}`);
+        }
+      } catch (error) {
+        const msg = String(error?.message ?? error);
+        state.lastBackfill = { at: now(), status: "error", pending: probeResult.pending, failures: 0, error: msg };
+        warn("积压增量补扫失败：" + msg);
+      }
+    } finally {
+      // 持续空闲时每 idleSecs 复查下一轮（消耗预算内积压）；有活动由 noteActivity 清除重建，无相位漂移。
+      // running 分支在 try 之外已 return，由 onLockReleased() 接管，不在此重复重排。
+      arm();
     }
   };
 

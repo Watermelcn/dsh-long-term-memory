@@ -63,9 +63,8 @@ check('classifyStatus 只认已知形状，空串返回 unknown',
   c.advance(1_000);
   await awaitTick();
   check('恰好 180s 触发一次', probeCalls === 1 && backfillCalls === 1, `probe=${probeCalls} backfill=${backfillCalls}`);
-  c.advance(600_000);
-  await awaitTick();
-  check('不按固定周期重复触发', probeCalls === 1 && backfillCalls === 1);
+  for (let i = 0; i < 2; i++) { c.advance(180_000); await awaitTick(); }
+  check('M1 持续空闲每 180s 复查一轮（共 3 轮）', probeCalls === 3 && backfillCalls === 3, `probe=${probeCalls} backfill=${backfillCalls}`);
   check('M2 成功态状态字段', s.getState().lastBackfill?.status === 'done' && s.getState().lastBackfillSkip === null);
 }
 
@@ -141,6 +140,22 @@ check('classifyStatus 只认已知形状，空串返回 unknown',
   cfg = { ...cfg, autoIngest: true };
   s.dispose();
   check('dispose 后无挂起计时器', s.getState().armed === false);
+}
+
+// 7. L2：单会话 ingest 失败记在 failures 时，status 不得误报 done
+{
+  const c = fakeClock();
+  const cfg = { autoIngest: true, checkpointBackfillIdleSeconds: 180 };
+  const s = createIdleBackfillScheduler({
+    now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer, unrefTimer: c.unrefTimer,
+    getConfig: () => cfg, getRunning: () => false,
+    probe: () => ({ pending: 2 }),
+    backfill: async () => ({ ingested: 1, skipped: 1, failures: ['模拟单会话失败'] }),
+  });
+  await s.fire();
+  check('L2 部分失败 status=error 且带 failures 计数',
+    s.getState().lastBackfill?.status === 'error' && s.getState().lastBackfill?.failures === 1);
+  s.dispose();
 }
 
 console.log(`\nSCHEDULER: ${pass} 通过${process.exitCode ? '（有失败）' : ''}`);

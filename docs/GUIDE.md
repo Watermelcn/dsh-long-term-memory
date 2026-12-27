@@ -57,13 +57,14 @@ strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 
   + `confirm:true`，route 独立校验 ID 格式（与删除同口径）与二次确认，非法输入 400 拒绝。
 - 开关默认 `true`；开启后「抽取事实/模糊判定」会调用 LLM（默认走 DSH 宿主桥接，
   也可配自带 API key），产生费用；可在详情页一键关闭。
-- 积压增量补扫：最后一次活动满 `checkpointBackfillIdleSeconds`（默认 180 秒）后单次
-  触发，按 UTC 日历日消耗 `checkpointBackfillDailyBudget`（默认 4000 条/日）预算，
+- 积压增量补扫：最后一次活动满 `checkpointBackfillIdleSeconds`（默认 180 秒）后触发，
+  持续空闲则每 `idleSecs` 复查一轮（有新活动会清除重建计时，无相位漂移），
+  按 UTC 日历日消耗 `checkpointBackfillDailyBudget`（默认 4000 条/日）预算，
   每轮最多 `checkpointBackfillSessions`（默认 5）个会话 × `checkpointBatchSize` 条。
   **仅追平积压增量**：首次见到某会话只取尾部 `checkpointBatchSize` 条并把 watermark
   推到当前位置，历史前部不回填（避免一次性巨额 LLM 账单）；按日志 mtime 正序、最旧优先。
-  详情页状态接口的 `lastBackfill` 返回上次补扫结果与跳过原因（`not-idle`/`no-pending`/
-  `running`/`budget-exhausted`/`disabled`），便于区分「未触发」与「调用失败」。
+  详情页状态接口的 `lastBackfill` 返回上次补扫结果与跳过原因（`no-pending`/
+  `running`/`budget-exhausted`/`disabled`/`probe-error`），便于区分「未触发」与「调用失败」。
 
 ## 配置（bundle config）
 
