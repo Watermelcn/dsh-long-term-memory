@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { runCheckpoint, probePending, runBackfill } from "./checkpoint.js";
+import { createIdleBackfillScheduler, classifyStatus } from "./scheduler.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -425,6 +426,7 @@ export function apply(ctx, config) {
     let backfillTimer = null;
     let running = false;
     let lastActivityAt = Date.now();
+    let backfillScheduler = null;
 
     const tick = async () => {
       if (running) return;            // 串行：上一次没跑完就跳过本次
@@ -456,6 +458,7 @@ export function apply(ctx, config) {
         warn("checkpoint 调度失败：" + safeError(error));
       } finally {
         running = false;
+        if (backfillScheduler) backfillScheduler.onLockReleased();
       }
     };
     runtime.tick = tick; // 暴露给配置面板 POST 后立即触发
@@ -470,16 +473,19 @@ export function apply(ctx, config) {
     };
 
     const onTurnEnd = () => schedule();
-    const onActivity = () => { lastActivityAt = Date.now(); };
     const onStatus = (_agent, status) => {
       // 只在 agent 进入空闲/完成时调度，避免每步都触发
-      const s = typeof status === "string" ? status : status?.kind ?? status?.state ?? "";
-      if (!/idle|done|complete|finished|end|stopped/i.test(s)) onActivity();
-      if (/idle|done|complete|finished|end|stopped/i.test(s)) schedule();
+      const kind = classifyStatus(status);
+      // 未知事件形状不刷新活动计时，避免 {status:"idle"} 等非匹配形状误把空闲当活动
+      if (kind === "unknown") return;
+      if (kind === "idle") schedule();
+      else backfillScheduler?.noteActivity();
     };
 
-    try { ctx.on("turn/end", () => { onActivity(); onTurnEnd(); }); } catch { /* 事件不存在则忽略 */ }
-    try { ctx.on("agent/status", onStatus); } catch { /* 事件不存在则忽略 */ }
+    try { ctx.on("turn/end", () => { backfillScheduler?.noteActivity(); onTurnEnd(); }); }
+    catch (error) { warn("turn/end 事件注册失败：" + String(error?.message ?? error)); }
+    try { ctx.on("agent/status", onStatus); }
+    catch (error) { warn("agent/status 事件注册失败：" + String(error?.message ?? error)); }
 
     const mins = Math.max(1, Number(current().checkpointIntervalMinutes) || 30);
     periodicTimer = setInterval(() => tick(), mins * 60 * 1000);
@@ -489,51 +495,49 @@ export function apply(ctx, config) {
     bootTimer = setTimeout(() => tick(), 15 * 1000);
     if (typeof bootTimer?.unref === "function") bootTimer.unref();
 
-    // 空闲补扫：轻量积压探测 -> 空闲达标 -> 串行补扫（与实时 tick 共用 running 锁）
-    const tryBackfill = async () => {
-      if (running) return;
-      const cfg = current();
-      if (!cfg.autoIngest) return;
-      const idleSecs = Math.max(30, Number(cfg.checkpointBackfillIdleSeconds) || 180);
-      if (Date.now() - lastActivityAt < idleSecs * 1000) return;
-      running = true;
-      try {
-        const probe = probePending(cfg);
-        if (!probe.pending) return;
-        const report = await runBackfill(cfg, async (messages, sessionKey) => {
-          try {
-            return await callCli(ctx, cfg, "ingest", {
-              messages,
-              session_key: sessionKey,
-              user_id: cfg.userId,
-            });
-          } catch (error) {
-            return { error: safeError(error) };
-          }
-        });
-        runtime.lastBackfill = { at: Date.now(), pending: probe.pending, report };
-        if (report.ingested || report.skipped) {
-          log(`空闲补扫: pending=${probe.pending} ingested=${report.ingested} facts=${report.facts} added=${report.added} budget=${report.budget.messages}/${report.budget.limit} exhausted=${report.budgetExhausted}`);
-        }
-      } catch (error) {
-        runtime.lastBackfill = { at: Date.now(), status: "error", error: safeError(error) };
-        warn("空闲补扫失败：" + safeError(error));
-      } finally {
-        running = false;
-      }
-    };
+    // 积压增量补扫：最后一次活动后单次 idle 延时触发（无 setInterval 相位漂移），
+    // 预算耗尽在探测层直接短路，锁占用置待补扫标记由锁释放后补跑。
     const idleSecs = Math.max(30, Number(current().checkpointBackfillIdleSeconds) || 180);
-    backfillTimer = setInterval(tryBackfill, idleSecs * 1000);
-    if (typeof backfillTimer?.unref === "function") backfillTimer.unref();
+    backfillScheduler = createIdleBackfillScheduler({
+      getConfig: current,
+      getRunning: () => running,
+      probe: probePending,
+      backfill: async (cfg, probeResult) => {
+        running = true;
+        try {
+          return await runBackfill(cfg, async (messages, sessionKey) => {
+            try {
+              return await callCli(ctx, cfg, "ingest", {
+                messages,
+                session_key: sessionKey,
+                user_id: cfg.userId,
+              });
+            } catch (error) {
+              return { error: safeError(error) };
+            }
+          });
+        } finally {
+          running = false;
+          backfillScheduler?.onLockReleased();
+        }
+      },
+      log, warn, state: runtime,
+    });
+    runtime.getBackfillState = backfillScheduler.getState;
+    runtime.armBackfill = backfillScheduler.arm;
+    backfillScheduler.arm();
 
-    log(`写入自动化调度器已注册：autoIngest=${current().autoIngest} interval=${mins}min debounce=${current().checkpointDebounceSeconds}s backfillIdle=${idleSecs}s backfillBudget=${current().checkpointBackfillDailyBudget}条/日`);
+    log(`写入自动化调度器已注册：autoIngest=${current().autoIngest} interval=${mins}min debounce=${current().checkpointDebounceSeconds}s backfillIdle=${idleSecs}s（活动后单次延时）backfillBudget=${current().checkpointBackfillDailyBudget}条/日`);
     return () => {
       runtime.tick = null;
       runtime.lastBackfill = null;
+      runtime.getBackfillState = null;
+      runtime.armBackfill = null;
       if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
       if (periodicTimer) { clearInterval(periodicTimer); periodicTimer = null; }
-      if (backfillTimer) { clearInterval(backfillTimer); backfillTimer = null; }
       if (bootTimer) clearTimeout(bootTimer);
+      backfillScheduler?.dispose();
+      backfillScheduler = null;
     };
   }, "long-term-memory: auto ingest scheduler");
 
@@ -619,6 +623,7 @@ export function apply(ctx, config) {
                 recent: Array.isArray(result.recent) ? result.recent : [],
                 lastIngestAt: result.lastIngestAt ?? null,
                 lastTick: runtime.lastTick ?? null,
+                lastBackfill: runtime.getBackfillState?.() ?? runtime.lastBackfill ?? null,
                 permanentCount: result.permanentCount ?? 0,
                 permanentLimit: result.permanentLimit ?? liveCfg.permanentLimit ?? 50,
                 warning: result.warning ?? null,
@@ -682,6 +687,7 @@ export function apply(ctx, config) {
               // 新实例的 bootTimer 也会在 15s 内自行跑首轮，双保险。
               if (patch.autoIngest === true && typeof runtime.tick === "function") {
                 setTimeout(() => { try { runtime.tick?.(); } catch { /* 已 dispose */ } }, 2000).unref?.();
+                runtime.armBackfill?.();
               }
               return;
             }

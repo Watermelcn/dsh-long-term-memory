@@ -98,6 +98,27 @@ try {
   check('补扫状态文件已生成', existsSync(join(root3, 'db', 'checkpoint_backfill_state.json')));
   rmSync(root3, { recursive: true, force: true });
 
+  // 阶段90 M1/M3：探测感知预算耗尽；补扫按 mtime 正序（与实时 tick 倒序分工）
+  const root4 = mkdtempSync(join(tmpdir(), 'backfill-order-'));
+  const cfg4 = { ...cfg, dbPath: join(root4, 'db', 'memories.sqlite'), checkpointBackfillDailyBudget: 40 };
+  mkdirSync(join(root4, 'db'), { recursive: true });
+  for (let i = 0; i < 3; i++) {
+    const f = writeSession(join(root4, 'sessions', `o${i}`), 20);
+    utimesSync(f, new Date(1700000000000 + i * 1000), new Date(1700000000000 + i * 1000));
+  }
+  const p4 = probePending(cfg4, { root: root4 });
+  check('M1 探测返回 budgetExhausted=false', p4.pending === 3 && p4.budgetExhausted === false);
+  const orderCalls = [];
+  const r4 = await runBackfill(cfg4, async (msgs, key) => { orderCalls.push(key); return { extracted: 1, added: 1 }; }, { root: root4 });
+  check('M3 按 mtime 正序补扫最旧会话', orderCalls.length === 2 && orderCalls[0].includes('o0') && orderCalls[1].includes('o1'), JSON.stringify(orderCalls));
+  const bp4 = join(root4, 'db', 'checkpoint_backfill_state.json');
+  const bf4 = JSON.parse(readFileSync(bp4, 'utf8'));
+  bf4.budget.messages = 40;
+  writeFileSync(bp4, JSON.stringify(bf4, null, 2), 'utf8');
+  const p4b = probePending(cfg4, { root: root4 });
+  check('M1 预算耗尽在探测层短路', p4b.budgetExhausted === true && p4b.pending >= 1);
+  rmSync(root4, { recursive: true, force: true });
+
   console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
   process.exitCode = fail ? 1 : 0;
 } finally {

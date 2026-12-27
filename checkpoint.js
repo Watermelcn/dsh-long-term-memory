@@ -214,13 +214,13 @@ const atomicWriteJson = (p, obj) => {
 const mtimeFresh = (mtimes, key, mtimeMs) =>
   typeof mtimes[key] === "number" && Math.abs(mtimes[key] - mtimeMs) < 1;
 
-/** 列出待补扫候选（按 mtime 倒序）：先 statSync 筛选，仅对变动会话解压。不写盘、不调 LLM。 */
+/** 列出待补扫候选（按 mtime 正序：最旧优先，与实时 tick 的倒序形成分工）：先 statSync 筛选，仅对变动会话解压。不写盘、不调 LLM。 */
 function backfillCandidates(config, root) {
   const ckpt = loadState(statePath(config));
   const bf = loadState(backfillStatePath(config));
   const mtimes = bf.mtimes && typeof bf.mtimes === "object" ? bf.mtimes : {};
   const files = findSessionLogs(root).sort((a, b) => {
-    try { return statSync(b).mtimeMs - statSync(a).mtimeMs; } catch { return 0; }
+    try { return statSync(a).mtimeMs - statSync(b).mtimeMs; } catch { return 0; }
   });
   const candidates = [];
   for (const file of files) {
@@ -240,8 +240,17 @@ function backfillCandidates(config, root) {
 /** 轻量积压探测：供空闲调度器判断「待处理积压 > 0」，只读不写。 */
 export function probePending(config, opts = {}) {
   const root = opts.root ?? config.checkpointSessionRoot ?? SESSION_ROOT;
-  const { candidates, examined } = backfillCandidates(config, root);
-  return { pending: candidates.length, examined };
+  const { candidates, examined, bf } = backfillCandidates(config, root);
+  const day = utcDay();
+  const dailyLimit = Math.max(1, Number(config.checkpointBackfillDailyBudget) || 4000);
+  const saved = bf.budget && bf.budget.date === day ? bf.budget : {};
+  const budget = {
+    date: day,
+    messages: Math.max(0, Number(saved.messages) || 0),
+    batches: Math.max(0, Number(saved.batches) || 0),
+    limit: dailyLimit,
+  };
+  return { pending: candidates.length, examined, budgetExhausted: budget.messages >= dailyLimit, budget };
 }
 
 /** 空闲补扫：串行处理积压会话（默认 5 会话 × 40 条），每日 UTC 日历日 4000 条硬预算。 */
