@@ -55,6 +55,8 @@ def main():
     assert "【1. 输入边界】" in sys_prompt
     assert all(k in sys_prompt for k in llm_client.KINDS)
     assert "下游 MemoryStore.add / llm_judge" in sys_prompt
+    assert "不拦：作为可复用经验关键标识的通用命令行" in sys_prompt
+    assert sys_prompt.count("「以后所有项目都这样」") >= 2
 
     # 正例：带因果的通用踩坑放行，标识符补回与因果绑定均生效
     out, calls = extract_json([fact()])
@@ -73,15 +75,25 @@ def main():
     out, _ = extract_json([fact(identifiers=["sk-abcdef1234567890"])])
     assert out and "sk-abcdef1234567890" not in out[0]["content"], out
 
-    # M4：拦截列表里的命令行/路径/版本号不得补回正文，合法阈值正常补回
+    # M4：通用命令/参数/版本号作为跨项目踩坑的关键标识应保留；本机绝对路径仍不得补回
     out, _ = extract_json([fact(identifiers=[
-        "--verbose", "C:\\Users\\me\\x", "v1.2.1", "2500 tokens",
+        "--verbose", "PowerShell 5.1", "v24", "C:\\Users\\me\\x", "2500 tokens",
     ])])
     assert len(out) == 1, out
     content = out[0]["content"]
-    assert "2500 tokens" in content, content
-    for bad in ("--verbose", "C:\\Users\\me\\x", "v1.2.1"):
-        assert bad not in content, content
+    for good in ("--verbose", "PowerShell 5.1", "v24", "2500 tokens"):
+        assert good in content, content
+    assert "C:\\Users\\me\\x" not in content, content
+
+    # 用户反例：带具体命令行/参数/环境变量名但可跨项目复用的踩坑必须完整保留
+    out, _ = extract_json([fact(
+        subject="Windows 下 Git 提交身份配置",
+        action_or_state="用 git -c user.email= 显式传空值",
+        reasoning_or_cause="环境变量设为空串等同未设置，会回退全局 user.email 导致泄露个人邮箱",
+        identifiers=["git -c user.email=", "GIT_AUTHOR_EMAIL"],
+    )])
+    assert len(out) == 1, out
+    assert "git -c user.email=" in out[0]["content"] and "GIT_AUTHOR_EMAIL" in out[0]["content"], out
 
     # M5：subject / action_or_state 任一为空即丢弃
     out, _ = extract_json([fact(subject=""), fact(action_or_state="")])
