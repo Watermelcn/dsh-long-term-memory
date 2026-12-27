@@ -260,12 +260,12 @@ async function callCli(ctx, config, command, args) {
 const toolDefs = [
   {
     name: "memory_add",
-    description: "写入一条跨会话记忆。用户明确说「记住 X」或出现值得长期保留的偏好/事实时调用。写入时自动去重，发现矛盾会保留较新一条。用户明确说「记住 X」时传 explicit:true，直接转为 strong 永久记忆；自动抽取的偏好/约定默认 weak，需经 memory_search → 回答中引用 → memory_used 回执累计 3 次才升为 strong。",
+    description: "写入一条跨会话记忆。用户明确说「记住 X」或出现值得长期保留的偏好/事实时调用。写入时自动去重、发现矛盾会保留较新一条。与抽取侧共用同一敏感/隐私禁写清单（密钥/Token/密码/cookie/会话 id/uid/昵称/邮箱/手机号/请求 URL/凭据路径一律不得写入，显式「记住」也不能覆盖），只写一句话单向摘要、不写原始值。用户明确说「记住 X」时传 explicit:true 直接转为 strong 永久记忆（命中重复则升格旧条）；自动抽取默认 weak，需经 memory_search → 回答中引用 → memory_used 回执累计 3 次才升为 strong。判重写入不受「不要检索」限制。",
     parameters: {
-      content: { type: "string", description: "要记住的事实，一句话一条。" },
+      content: { type: "string", description: "要记住的事实，一句话单向摘要（只写判据与可复用结论，不含敏感原值）。" },
       kind: {
         type: "string",
-        description: "类别：preference(偏好)/convention(约定)/pending(待确认)/project/lesson/decision；默认 profile_fact。",
+        description: "类别：preference(偏好)/convention(约定，仅『以后所有项目都这样』)/pending(待确认，项目级)/project(项目现状，默认及拿不准时兜底)/lesson(带因果的踩坑经验)/decision(带取舍理由的决策)/profile_fact(职业/背景抽象摘要，不含可识别身份字段)。",
       },
       explicit: { type: "boolean", description: "用户明确说了「记住 X」时传 true：直接 strong，不走 hits 累计。仅在用户亲口要求记忆时为 true。" },
       user_id: { type: "string", description: "可选，默认使用插件配置的 userId。" },

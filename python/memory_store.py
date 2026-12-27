@@ -523,6 +523,22 @@ class MemoryStore:
                     if kind_plan == "duplicate":
                         self.touch(old_id, now=now, commit=False)
                         action, result_id, detail = "duplicate", old_id, plan[3]
+                        # M4：显式「记住 X」命中重复时，必须把旧条升格为永久 strong，
+                        # 否则工具承诺的「直接转为 strong 永久记忆」落空。
+                        if strong:
+                            old = self.conn.execute(
+                                "SELECT evidence, expires_at FROM memories WHERE id=?", (old_id,)
+                            ).fetchone()
+                            if old and not (old["evidence"] == "strong" and old["expires_at"] is None):
+                                self.conn.execute(
+                                    "UPDATE memories SET evidence='strong', expires_at=NULL, "
+                                    "last_used_at=?, updated_at=? WHERE id=?",
+                                    (now, now, old_id),
+                                )
+                                warning = self._check_permanent_limit(now, old_id, user_id)
+                                detail += "；显式记忆已升格为永久 strong"
+                            else:
+                                detail += "；已是永久 strong"
                     elif kind_plan == "merge":
                         merged, new_vec = plan[3], plan[4]
                         self._snapshot("merge", [old_row])

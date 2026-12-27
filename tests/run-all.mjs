@@ -1,5 +1,5 @@
 // 阶段47：串行跑所有关键回归。宿主 node ≥18（本机实测 v24.22.3）。
-// 口径说明：这里是 14 项关键行为回归（覆盖 H1/H2/M1-M4/L1 与阶段78 空闲补扫、阶段83 抽取校验等防护与回归点），
+// 口径说明：这里是 15 项关键行为回归（覆盖 H1/H2/M1-M4/L1 与阶段78 空闲补扫、阶段83 抽取校验、阶段85 写入语义等防护与回归点），
 // 不是逐文件代码覆盖率统计；未列入本清单的文件不代表已由覆盖率工具验证。
 // .py 测试用 python 解释器，其余用当前 node。
 import { spawnSync } from 'node:child_process';
@@ -22,6 +22,7 @@ const tests = [
   'test_backfill.mjs',
   'test_ttl_30d.py',
   'test_extract_facts.py',
+  'test_write_semantics.py',
 ];
 let failed = 0;
 for (const t of tests) {

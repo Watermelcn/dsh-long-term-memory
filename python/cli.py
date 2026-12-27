@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from memory_store import MemoryStore, make_backend, MODEL_DIR, DEFAULT_USER_ID  # noqa: E402
-from llm_client import extract_facts, llm_judge, llm_merge, last_llm_error  # noqa: E402
+from llm_client import extract_facts, llm_judge, llm_merge, last_llm_error, _SENSITIVE_RE  # noqa: E402
 
 DEFAULT_DB = Path(os.environ.get("MEMORY_DB_PATH", str(Path.home() / ".dsh" / "long-term-memory" / "memories.sqlite")))
 # 增量 watermark 状态文件（与 checkpoint.js 同口径，不再另起 ingest_state.json）
@@ -93,14 +93,23 @@ def _text(value, limit=2000):
 
 
 def cmd_add(store, args):
-    kind = args.get("kind") or "profile_fact"
-    if kind not in ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact"):
-        kind = "profile_fact"
+    content = _text(args.get("content"))
+    # H1：与抽取侧第 0 节共用同一敏感/隐私红线，显式「记住」例外不可覆盖。
+    # 只共用 _SENSITIVE_RE，不共用 _BLOCKED_IDENT_RE（后者仅拦任务特定绝对路径，
+    # 通用命令/版本标识在可跨项目复用经验中允许保留）。
+    if _SENSITIVE_RE.search(content):
+        return {"ok": False, "error": "SENSITIVE_CONTENT_BLOCKED", "action": "blocked",
+                "detail": "涉及密钥/凭据/会话 id/个人标识等敏感信息，禁止写入记忆；请只写不含原值的抽象规则。"}
+    valid_kinds = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
+    kind = args.get("kind") or "project"
+    if kind not in valid_kinds:
+        return {"ok": False, "error": "INVALID_KIND", "action": "blocked",
+                "detail": f"未知类别 {kind}；允许值：{', '.join(valid_kinds)}"}
     # 用户明确说「记住 X」走绿色通道——直接 strong 永久记忆，不靠 hits 累计。
     # 只认调用方（agent）传来的显式意图，抽取回填（cmd_ingest）不带此标志。
     explicit = bool(args.get("explicit"))
     r = store.add(
-        _text(args.get("content")),
+        content,
         kind=kind,
         user_id=args.get("user_id"),
         agent_id=args.get("agent_id"),
@@ -112,6 +121,7 @@ def cmd_add(store, args):
         "SELECT evidence, hits FROM memories WHERE id=?", (r.id,)
     ).fetchone()
     return {
+        "ok": True,
         "action": r.action, "id": r.id,
         "similarity": round(r.similarity, 4), "detail": r.detail,
         "evidence": (ev["evidence"] if ev else None),
