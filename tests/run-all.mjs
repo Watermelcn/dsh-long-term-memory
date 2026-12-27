@@ -21,6 +21,7 @@ const tests = [
   'test_cli_path.mjs',
   'test_backfill.mjs',
   'test_ttl_30d.py',
+  'test_extract_facts.py',
 ];
 let failed = 0;
 for (const t of tests) {

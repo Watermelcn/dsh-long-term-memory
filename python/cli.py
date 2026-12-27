@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from memory_store import MemoryStore, make_backend, MODEL_DIR, DEFAULT_USER_ID  # noqa: E402
-from llm_client import extract_facts, llm_judge, llm_merge  # noqa: E402
+from llm_client import extract_facts, llm_judge, llm_merge, last_llm_error  # noqa: E402
 
 DEFAULT_DB = Path(os.environ.get("MEMORY_DB_PATH", str(Path.home() / ".dsh" / "long-term-memory" / "memories.sqlite")))
 # 增量 watermark 状态文件（与 checkpoint.js 同口径，不再另起 ingest_state.json）
@@ -308,6 +308,11 @@ def cmd_ingest(store, args):
         return {"ok": True, "extracted": 0, "added": 0, "note": "无新消息"}
     store.judge = llm_judge  # 模糊地带用 LLM 判定，替代保守 judge
     facts = extract_facts(messages)
+    llm_error = last_llm_error()
+    if llm_error:
+        # 桥接/模型异常时报告失败：Node 侧不推进 watermark、不消耗预算、计入 failures。
+        return {"ok": False, "error": "LLM_UNAVAILABLE", "llmOk": False,
+                "llmError": llm_error, "extracted": 0, "added": 0}
     added, results = 0, []
     for f in facts:
         r = store.add(
@@ -320,7 +325,8 @@ def cmd_ingest(store, args):
         if r.action == "added":
             added += 1
         results.append({"content": f["content"], "kind": f["kind"], "action": r.action})
-    return {"ok": True, "extracted": len(facts), "added": added, "facts": results}
+    return {"ok": True, "llmOk": True, "llmError": None,
+            "extracted": len(facts), "added": added, "facts": results}
 
 
 def cmd_recheck(store, args):

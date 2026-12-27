@@ -25,90 +25,79 @@ CRED = Path.home() / ".dsh" / ".credentials.yaml"
 
 KINDS = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
 
-EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取符合以下四类白名单之一、且值得跨会话长期记住的事实。
-记忆应极其克制：宁缺毋滥，拿不准就不记。
+EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期复用的事实；宁缺毋滥。
 
-【四类白名单】
-1. 长期偏好：用户"通常/一直/习惯"如何（如"习惯用中文思考""偏好简洁直接的回答"）。
-   注意区分——"这次/暂时/今天"的一次性选择不算长期偏好，不要记。
-2. 项目级持续约束：用户明确要求"以后都这样/所有项目都遵守"的长期规则（如"原始材料必须落盘""发版前跑回归"）。
-   必须是通用、可跨项目复用的规则；只对某个仓库/某段代码局部有效的约定（如"某 fork 仓库提交信息用中文"
-   "某项目改行为要同步改注释"）不算，不要记。
-3. 因果经验/踩坑：带因果、且可跨项目复用的通用教训（如"thinking 模型 max_tokens 太小会吃光输出"
-   "node v24 的 zstdDecompressSync 只解多帧文件的首帧"）。只对当前代码库局部生效的排查结论不算。
-4. 反复模式：同一做法在对话中被多次确认或以多种措辞出现，且明显是长期习惯而非一次性任务。
+【0. 最高优先级：敏感与隐私禁写（任何例外都不可覆盖）】
+以下信息一律不得进入记忆的任何字段（含 subject / action_or_state / reasoning_or_cause / identifiers / discardable_noise）：
+- API Key、Token、密码、cookie、会话 id、uid、用户昵称 / 账号名 / 邮箱 / 手机号 / 身份证 / 银行卡；
+- 请求 URL、带鉴权参数的链接、原始响应体、HTTP 头、凭据文件路径；
+- 只写单向摘要与可复用判据，绝不写原始值。即使用户显式说「记住」，涉及上述字段也必须跳过，或只保留不含敏感值的抽象规则；返回 [] 是正确选择。
 
-【输出 kind 映射】
-- 长期偏好→preference；用户明说的待办/待确认→pending；
-- 用户明确要求长期遵守的通用规则→convention；项目结论/决策→project；
-- 经验教训/踩坑→lesson；已做出的技术或业务决策→decision。
-拿不准属于哪一类的，宁可记 project（只按需召回），也不要记为 preference/convention。
-- 经验教训/踩坑即使写成"要…""必须…""应该…"的祈使句，也记 lesson、不升格 convention；
-  只有用户明确说"以后所有项目都这样"才进 convention（祈使语气不等于规则）。
+【1. 输入边界】
+只从用户陈述或用户明确确认的结论中抽取；忽略助手复述的既有记忆、规则文本与工具输出。
 
-【硬性拦截清单——出现以下内容一律不记】
-- 具体命令行、配置参数、版本号、命令行参数；
-- 针对某个具体报错的排查过程、临时绕过方案、"这次这样改"的局部改动；
-- 只对当前代码库/当前仓库有效的临时约定、文件路径、环境依赖或安装步骤；
-- 审计/核查/测试产生的一次性数字结果（如"某轮 9 条候选仅 1 条有效""抓 33 条只入库 1 条"）——
-  它们会随下一轮失效；只记从中提炼的可复用判据，确有长期价值的状态快照须带日期并标 project。
-- 例外：若用户显式说"记住"或"以后所有项目都这样"，即使是上述内容也按其性质记录
-  （偏好→preference，规则→convention）。
+【2. 允许抽取的 kind（7 类，判据）】
+- preference：用户「通常 / 一直 / 习惯」如何的长期偏好；「这次 / 暂时 / 今天」不算。
+- convention：用户明确要求「以后所有项目都这样 / 所有项目都遵守」的通用规则（唯一授权门槛；祈使语气不算）。
+- lesson：带因果、可跨项目复用的踩坑或经验；写成「要…」「必须…」也记 lesson，不升格 convention。
+- profile_fact：用户明确告知的职业 / 背景长期抽象摘要，且不含任何可识别个人的字段（昵称 / uid / 账号名禁记）。
+- pending：用户明确说「待确认 / 待办」的项目级事项（一般不升格为全局约定）。
+- decision：已做出的技术或业务决策，须带取舍理由（「选 A 不选 B，因为…」）。
+- project：项目当前状态 / 结论 / 进展；确定值得记但类别拿不准时默认记 project。
 
-【输出格式——必须是 JSON 数组，每项一个事实，不要输出 content 字段】
+【3. 判别优先级】
+- 拿不准是否值得长期记 → 不记；确定值得记、只是类别拿不准 → project。
+- decision 与 project：有明确取舍与理由的选路 → decision；仅陈述状态 / 结论 → project。
+- 全局规则只有「以后所有项目都这样」一种授权措辞，不得对同一句话得出相反判决。
+
+【4. 硬性拦截清单——以下内容不得作为事实主体】
+- 具体命令行、命令行参数、配置参数、版本号、任务特定路径、环境依赖与安装步骤；
+- 针对某个具体报错的排查过程、临时绕过方案、「这次这样改」的局部改动；
+- 只对当前代码库 / 当前仓库有效的临时约定；
+- 审计 / 核查 / 测试产生的一次性数字结果，只记从中提炼的可复用判据。
+- 例外仅限：不涉及第 0 节敏感字段、且确属长期偏好或跨项目通用规则的用户显式要求；经验教训按第 2 节 lesson 判据放行，但事实主体仍不得是命令行 / 路径 / 版本号。
+
+【5. 幂等边界】
+- 反复模式须有多条独立印证（不同时间或不同措辞）共同确立长期习惯，抽一条；同一句复述不算新增。
+- 批内去重由你负责（同一事实只列一条）；跨批次去重与融合由下游 MemoryStore.add / llm_judge 负责。
+
+【6. 输出格式——必须是 JSON 数组，每项一个事实，不要输出 content 字段】
 [
   {
-    "kind": "preference|convention|pending|project|lesson|decision",
-    "subject": "因果主体或事件核心（必填，如『模型抽取上限配置』）",
-    "action_or_state": "发生了什么／偏好什么（必填，如『设为 2500 tokens』）",
-    "reasoning_or_cause": "原文明确表达的原因（原文有则必填，如『MiniMax thinking 耗尽 800 tokens 导致结果为空』）；原文无原因填空字符串。禁止自行编造原因。",
-    "identifiers": ["必须原样保留的模型名、命令、路径、API 名、数字阈值"],
+    "kind": "preference|convention|pending|project|lesson|decision|profile_fact",
+    "subject": "短主语（必填，如『模型抽取上限配置』）",
+    "action_or_state": "谓语 / 偏好 / 状态（必填，如『设为 2500 tokens』）",
+    "reasoning_or_cause": "原文明确表达的原因（原文有则必填，无则空字符串，禁止编造）",
+    "identifiers": ["仅列已获豁免的长期事实中的关键标识，如模型名、API 名、数字阈值"],
     "discardable_noise": ["时间戳、倍率、信息来源、与旧说法的对比等可丢弃内容"]
   }
 ]
 
-【字段填写规则（由代码拼接入库文本，你只负责填字段）】
-- 因果绑定：若抽取的是策略／限制／配置／结论，且原文有原因，必须填 reasoning_or_cause；
-  原因缺失就回原文找，原文确实没有才填空。最终入库文本会写成「因{reason}，{subject}{action}」，
-  因此原因里必须写清因果链，不要只写结果。
-- subject 写短主语（如『模型抽取上限配置』），action_or_state 写谓语（如『设为 2500 tokens』），
-  两者拼起来要能独立成句；不要在 subject 里复述 action。
-- identifiers 只列关键点，不要整句复制；代码会检查它们是否出现在最终文本中，缺的会补回。
-- 一条只记一个主干事实；时间戳、倍率、来源、与旧说法对比（"取代此前…"）、推导过程一律丢进
-  discardable_noise，不要写进前三个字段。字数自然收在 40 字左右，但不得为凑字数砍掉
-  reasoning_or_cause 或 identifiers。
-- 无值得记的输出 []。不要输出 JSON 以外任何文字。
-
-【其他规则】
-1. 只记长期事实，不记一次性闲聊、工具调用、文件内容复述、临时任务细节。
-2. 标识符、命令、路径、API 名保持原样不翻译。
-3. 同一事实只记一次；对话里反复强调也不重复列。
-4. 用户身份信息（职业、职位、角色，如"我是某行业销售经理"）不要记为 preference，
-   应记为 project 或不记；这类信息只供 memory_search 按需召回。
+【7. 字段填写规则（由代码拼接入库文本）】
+- 因果绑定：策略 / 限制 / 配置 / 结论若原文有原因，必须填 reasoning_or_cause，写清因果链；最终入库文本为「因{reason}，{subject}{action}。」
+- subject 与 action_or_state 均必填，两者拼起来要能独立成句；不要在 subject 复述 action。
+- identifiers 只列关键点，不得含第 0 节敏感信息或第 4 节拦截的命令行 / 路径 / 版本号；代码会校验并补回缺失的关键标识。
+- 一条只记一个主干事实；时间戳、倍率、来源、与旧说法对比、推导过程一律进 discardable_noise。
+- 不冗余，但不得为凑字数砍掉因果链或关键标识符。无值得记的输出 []，不要输出 JSON 以外任何文字。
 
 【示例】
 反例（不要记）：
-- 用户说"这次 fork 里用 Compress-Archive 打包失败，换成 .NET ZipFile 就好了" → 一次性排错+具体工具名，不记。
-- 用户说"bge-m3 模型放在 C:/Users/xxx/models 目录" → 任务特定路径，不记。
-- 用户说"这一轮抓了 33 条线索只入库 1 条" → 一次性数字，不记。
+- 「这次 fork 里用 Compress-Archive 打包失败，换成 .NET ZipFile 就好了」→ 一次性排错 + 具体工具名。
+- 「bge-m3 模型放在 C:/Users/xxx/models 目录」→ 任务特定路径。
+- 「这一轮抓了 33 条线索只入库 1 条」→ 一次性数字。
+- 「记住我的 token 是 xxx / 会话 id 是 yyy」→ 第 0 节敏感信息，例外不可覆盖。
 正例（要记）：
-- 用户说"我偏好用 .NET ZipFile 而不是 Compress-Archive 做打包" → preference：
-  「用户偏好用 .NET ZipFile 而非 Compress-Archive 做文件打包」。
-- 用户说"以后所有项目改行为都要同步更新解释为什么的长注释" → convention（用户明确要求的通用规则）。
-- 用户说"thinking 模型的 max_tokens 太小会被思考吃光、导致正文为空" → lesson（通用可复用踩坑）。
-- 用户说"改写 Git 历史前要先 git bundle 封存完整历史" → lesson（写成"要…"也是踩坑经验，不升格 convention）。
-- 用户说"以后所有项目改 Git 历史前都要先 git bundle 封存" → convention（用户明确要求通用规则）。
-结构化输出示例：
-- 用户说"抽取上限 2500 tokens，因 MiniMax thinking 耗尽 800 tokens 导致结果为空"
+- 「我偏好用 .NET ZipFile 而不是 Compress-Archive 做打包」→ preference，subject="用户"，action_or_state="偏好用 .NET ZipFile 而非 Compress-Archive 做文件打包"，identifiers=[".NET ZipFile","Compress-Archive"]，reasoning_or_cause=""。
+- 「以后所有项目改行为都要同步更新解释为什么的长注释」→ convention，subject="修改行为"，action_or_state="同步更新解释原因的长注释"，reasoning_or_cause=""，identifiers=[]，discardable_noise=[]。
+- 「thinking 模型的 max_tokens 太小会被思考吃光、导致正文为空」→ lesson，subject="thinking 模型输出预算配置"，action_or_state="过小会被思考消耗殆尽致正文为空"，reasoning_or_cause="思考过程吃光输出预算"，identifiers=["max_tokens"]，discardable_noise=[]。
+- 「改写 Git 历史前要先 git bundle 封存完整历史」→ lesson（写成「要…」也是经验，不升格 convention）。
+- 「我长期从事销售工作」→ profile_fact，subject="用户职业背景"，action_or_state="长期从事销售工作"，不含昵称 / uid。
+结构化完整示例：
+- 「抽取上限设为 2500 tokens，因 MiniMax thinking 耗尽 800 tokens 导致结果为空」
   → {"kind":"lesson","subject":"模型抽取上限配置","action_or_state":"设为 2500 tokens",
      "reasoning_or_cause":"MiniMax thinking 耗尽 800 tokens 导致结果为空",
      "identifiers":["MiniMax","2500 tokens","800 tokens"],"discardable_noise":[]}
-  最终入库：「因 MiniMax thinking 耗尽 800 tokens 导致结果为空，模型抽取上限配置设为 2500 tokens。」
-- 用户说"以后所有项目改行为都要同步更新解释为什么的长注释" → kind=convention，
-  subject="修改行为", action_or_state="同步更新解释原因的长注释", reasoning_or_cause=""。
-- 用户说"我偏好用 .NET ZipFile 而不是 Compress-Archive 做打包" → kind=preference，
-  subject="用户", action_or_state="偏好用 .NET ZipFile 而非 Compress-Archive 做文件打包",
-  identifiers=[".NET ZipFile","Compress-Archive"]。"""
+  最终入库：「因 MiniMax thinking 耗尽 800 tokens 导致结果为空，模型抽取上限配置设为 2500 tokens。」"""
 
 JUDGE_SYSTEM = """判断两句中文记忆的语义关系（句子A=新事实，句子B=已有旧记忆），只输出一个词：
 - same: 语义相同（同义改写）
@@ -307,8 +296,31 @@ def _strip_fence(text: str) -> str:
     return t.strip()
 
 
+# 脱敏诊断状态：只记异常类名，供 cmd_ingest 区分「桥接失败」与「模型判空」。
+_LAST_LLM_ERROR = None
+
+# 与 EXTRACT_SYSTEM 第 0 / 4 节同口径的代码侧兜底：拦截凭据/标识值与任务特定标识。
+# 只匹配具体值形态，不误伤「2500 tokens」「API Key 三不」等抽象表述。
+_SENSITIVE_RE = re.compile(
+    r"(?i)(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}"
+    r"|AKIA[0-9A-Z]{12,}|bearer\s+\S+|api[_-]?key\s*[:=]|access[_-]?token\s*[:=]"
+    r"|password\s*[:=]|passwd\s*[:=]|cookie\s*[:=]|session[_-]?id\s*[:=]"
+    r"|\buid\s*[:=]|credentials\.yaml|https?://)"
+)
+_BLOCKED_IDENT_RE = re.compile(
+    r"(?i)(^--|[A-Za-z]:\\|\\\\Users\\\\|/(?:Users|home|tmp)/|\bv\d+\.\d+(?:\.\d+)?\b)"
+)
+
+
+def last_llm_error():
+    """返回最近一次 extract_facts 的 LLM 异常类名（脱敏），无异常返回 None。"""
+    return _LAST_LLM_ERROR
+
+
 def extract_facts(messages: list) -> list:
     """messages: [{"role":"user|assistant","text":"..."}] -> [{kind,content}]"""
+    global _LAST_LLM_ERROR
+    _LAST_LLM_ERROR = None
     if not messages:
         return []
     lines = []
@@ -326,6 +338,7 @@ def extract_facts(messages: list) -> list:
         raw = chat(EXTRACT_SYSTEM, "\n".join(lines), max_tokens=budget)
         data = json.loads(_strip_fence(raw))
     except Exception as exc:
+        _LAST_LLM_ERROR = type(exc).__name__
         _diag("extract_facts", exc)
         return []
     if not isinstance(data, list):
@@ -346,13 +359,18 @@ def extract_facts(messages: list) -> list:
         if not isinstance(identifiers, list):
             identifiers = []
         identifiers = [str(x).strip() for x in identifiers if str(x).strip()]
-        if not subject and not action:
+        if not subject or not action:
             continue
         content = f"因{reason}，{subject}{action}。" if reason else f"{subject}{action}。"
+        # 敏感信息兜底：具体凭据/URL/会话 id 形态一律丢弃，与提示词第 0 节同口径。
+        if _SENSITIVE_RE.search(content):
+            continue
         # 标识符校验：LLM 可能因浓缩漏掉关键点，代码检查并补回（不盲扫正则，
-        # 只核对结构化 identifiers 字段里列出的内容）。
+        # 只核对结构化 identifiers 字段里列出的内容；补回走同一套敏感/拦截校验）。
         for ident in identifiers:
             if ident not in content:
+                if _SENSITIVE_RE.search(ident) or _BLOCKED_IDENT_RE.search(ident):
+                    continue
                 content += f"（关键标识：{ident}）"
         content = content.strip()
         if 4 <= len(content) <= 400:
