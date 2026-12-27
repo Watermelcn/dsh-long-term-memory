@@ -24,6 +24,7 @@ const tests = [
   'test_extract_facts.py',
   'test_write_semantics.py',
   'test_recall_semantics.py',
+  'test_recall_guards.py',
 ];
 let failed = 0;
 for (const t of tests) {

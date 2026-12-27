@@ -16,8 +16,11 @@
 - 检索结果处理：`status=EMPTY` 时如实告知未找到、不编造；`status=BACKEND_UNAVAILABLE` 时如实告知检索不可用，不要断言「没有相关记忆」；不每轮复述「记忆库中没有相关记录」，仅当用户明确指向过往而为空时如实告知。
 
 ### 回执与写入
-- **引用要回执**：回答若引用 / 转述了 `memory_search` 返回条目中的内容，必须调用 `memory_used` 回执这些条目的 id（最多 20 个）。仅检索到但没引用不要回执。回执与 `add` 命中重复内容才会 `touch`（hits+1、刷新 TTL）；weak 满 3 次转永久 strong，永久 strong 不再计数、永不衰减。weak 30 天未召回即 hits-1、降到 0 当次快照删除；永久超限降级的带 TTL strong 仍在召回，60 天未召回即 hits-1。被新事实判 outdated 的旧条立即标记 `superseded_by` 退出召回（写快照可回滚）；只检索不回执不会续期。判重写入（`memory_add`）不受「不要检索」限制；主动记忆只做写入，重复由 `add` 去重。
+- **引用要回执**：回答若引用 / 转述了 `memory_search` 返回条目中的内容，必须调用 `memory_used` 回执这些条目的 id（最多 20 个）。仅检索到但没引用不要回执。「召回」指 `memory_used` 回执或 `add` 判重命中（hits+1、刷新 TTL），仅 `memory_search` 不回执不会续期；weak 满 3 次转永久 strong，永久 strong 不再计数、永不衰减。weak 30 天未召回即 hits-1、降到 0 当次快照删除；永久超限降级的带 TTL strong 仍在召回，60 天未召回即 hits-1。被新事实判 outdated 的旧条立即标记 `superseded_by` 退出召回（写快照可回滚）。判重写入（`memory_add`）不受「不要检索」限制；主动记忆只做写入，重复由 `add` 去重。
 - **写入明确事实**：用户明确说「记住 X」→ `memory_add`（content=X，explicit:true）；但密钥 / Token / 密码 / cookie / 会话 id / uid / 昵称 / 邮箱 / 手机号 / 请求 URL / 凭据路径等敏感信息一律不得写入（与抽取侧同一禁写清单，显式「记住」也不能覆盖），只保留不含原值的抽象规则；用户说「忘掉 X」→ 先 `memory_search` 找到 id 再 `memory_delete`；用户说「之前那条改成 Y」→ 先 `memory_search` 找到 id 再 `memory_update`。
 - **偏好主动记**：用户明确告知的偏好 / 约定 / 待确认，若记忆库里没有，主动 `memory_add`（写一句话单向摘要，不传 `explicit`，默认 weak；只有用户亲口说「记住 X」才传 `explicit:true`）。`convention` 仅限用户明确说「以后所有项目都这样」的通用规则；`pending` 为项目级事项；拿不准类别用 `project`。
 - **冲突以当前为准**：用户当前说法与记忆冲突时以当前对话为准；确认偏好真变了就 `memory_update` 修正（与抽取侧同一禁写清单，更新同样不得写入敏感原值）。
+
+### 读接口与观测口径
+- 读接口（`memory_search`）纯读：不改写记忆内容与状态。检索计数与回执关联日志属于只增不改、失败不破坏主链路的旁路观测，仅记录 query_hash 前 16 位与数值，不落 query 原文或会话 id；快照与日志统一按 60 天保留期清理。
 <!-- dsh-long-term-memory:rules-end -->

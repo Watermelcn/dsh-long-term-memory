@@ -102,4 +102,11 @@ for (const status of ['OK', 'EMPTY', 'BACKEND_UNAVAILABLE']) {
 }
 console.log('SCHEMA_M5_OK: ok / status 与三分支均通过注册 schema');
 
+// 阶段89 H1-a：memory_add / memory_search 不得向模型暴露 user_id 覆盖参数
+if (Object.hasOwn(addTool?.parameters?.properties ?? {}, 'user_id')
+    || Object.hasOwn(searchTool?.parameters?.properties ?? {}, 'user_id')) {
+  console.error('FAIL: 工具声明仍暴露 user_id 覆盖参数'); process.exit(1);
+}
+console.log('SCHEMA_H1A_OK: user_id 不作为工具参数暴露');
+
 console.log('ALL_TESTS_PASS');

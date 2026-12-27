@@ -768,6 +768,8 @@ class MemoryStore:
                 "AND COALESCE(updated_at, created_at) <= ?", (cutoff,)
             )
             self.conn.execute("DELETE FROM snapshots WHERE created_at <= ?", (cutoff,))
+            # L4：只增的观测日志同样受 60 天保留期约束（同一写锁内）。
+            self.conn.execute("DELETE FROM search_log WHERE ts <= ?", (cutoff,))
 
             total = self.conn.execute(
                 "SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL"
@@ -927,7 +929,7 @@ class MemoryStore:
             pass
 
     def log_memory_used(self, ids):
-        """在调用方同一写事务内，把回执近似关联到最近一条未标记的检索。
+        """在调用方同一写事务内，把回执近似关联（非精确会话绑定）到最近一条未标记的检索。
 
         CLI 每次是独立进程，没有会话 id（也不允许落盘），故只在 30 分钟窗口内
         关联最近一次未标记检索；窗口外不关联，避免误归属。

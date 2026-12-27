@@ -197,6 +197,8 @@ async function callCli(ctx, config, command, args) {
     env.MEMORY_LLM_MERGE_MAX_TOKENS = String(config.llmMergeMaxTokens);
     // 用户自带服务：base_url / 格式 / 模型 / key 引用只经配置传入，key 本体不进配置与日志。
     env.MEMORY_LLM_BASE_URL = String(config.llmBaseUrl ?? "");
+    // 账号隔离唯一可信来源：宿主配置注入子进程 env，工具入参不得覆盖。
+    env.MEMORY_USER_ID = String(config.userId ?? "default");
     env.MEMORY_LLM_API_FORMAT = String(config.llmApiFormat ?? "openai");
     env.MEMORY_LLM_API_KEY_ENV = String(config.apiKeyEnv ?? "");
     env.MEMORY_LLM_API_KEY_CRED = String(config.apiKeyCred ?? "");
@@ -268,7 +270,6 @@ const toolDefs = [
         description: "类别：preference(偏好)/convention(约定，仅『以后所有项目都这样』)/pending(待确认，项目级)/project(项目现状，默认及拿不准时兜底)/lesson(带因果的踩坑经验)/decision(带取舍理由的决策)/profile_fact(职业/背景抽象摘要，不含可识别身份字段)。",
       },
       explicit: { type: "boolean", description: "用户明确说了「记住 X」时传 true：直接 strong，不走 hits 累计。仅在用户亲口要求记忆时为 true。" },
-      user_id: { type: "string", description: "可选，默认使用插件配置的 userId。" },
       agent_id: { type: "string", description: "可选，多 agent 协作时指定。" },
     },
     schema: {
@@ -289,12 +290,11 @@ const toolDefs = [
   },
   {
     name: "memory_search",
-    description: "按语义检索跨会话记忆。用户提到「之前/历史上/我的偏好」或需要过往对话的具体细节时调用；status 为 OK / EMPTY / BACKEND_UNAVAILABLE：EMPTY 时如实转述未找到、不要编造，BACKEND_UNAVAILABLE 时如实告知检索不可用、不要断言没有相关记忆。",
+    description: "按语义检索跨会话记忆。必须检索：① 用户明确指向过往（之前/上次/我说过/按老规矩/继续昨天那个）；② 回答将引用当前上下文无出处、只能来自跨会话历史的具体值或作断言性回溯；③ 用户纠正跨会话偏好/事实或指出用了旧记忆。不要检索：自包含任务或用户明说不用查。score 是相关度排序，回执用 memory_used；status 为 OK / EMPTY / BACKEND_UNAVAILABLE：EMPTY 时如实转述未找到、不要编造，BACKEND_UNAVAILABLE 时如实告知检索不可用、不要断言没有相关记忆。",
     parameters: {
       query: { type: "string", description: "检索问题或关键词。" },
       top_k: { type: "number", description: "可选，返回条数 1-20，默认配置值。" },
       min_score: { type: "number", description: "可选，最低相似度 0-1，默认配置值。" },
-      user_id: { type: "string", description: "可选，默认使用插件配置的 userId。" },
     },
     schema: {
       type: "object", additionalProperties: false,
@@ -389,7 +389,8 @@ export function apply(ctx, config) {
         async execute(args) {
           const cfg = current();
           const payload = { ...args };
-          if (payload.user_id === undefined) payload.user_id = cfg.userId;
+          // H1-a：无条件覆盖，忽略模型/调用方传入的任何 user_id，防止跨账号检索或写入。
+          payload.user_id = cfg.userId;
           if (def.name === "memory_search") {
             if (payload.top_k === undefined) payload.top_k = cfg.topK;
             if (payload.min_score === undefined) payload.min_score = cfg.minScore;

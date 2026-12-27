@@ -97,6 +97,11 @@ def _blocked_by_sensitive(content: str) -> bool:
     return bool(_SENSITIVE_RE.search(content))
 
 
+def _scope_user_id(args):
+    """账号隔离唯一可信来源：宿主注入的 env，工具入参一律不认。"""
+    return os.environ.get("MEMORY_USER_ID") or DEFAULT_USER_ID
+
+
 def cmd_add(store, args):
     content = _text(args.get("content"))
     # H1：与抽取侧第 0 节共用同一敏感/隐私红线，显式「记住」例外不可覆盖。
@@ -116,7 +121,7 @@ def cmd_add(store, args):
     r = store.add(
         content,
         kind=kind,
-        user_id=args.get("user_id"),
+        user_id=_scope_user_id(args),
         agent_id=args.get("agent_id"),
         metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else None,
         strong=explicit,
@@ -142,6 +147,8 @@ def cmd_search(store, args):
             min_score = float(args["min_score"])
         except (TypeError, ValueError):
             pass
+    # L2：阈值钳制到 [0, 1]，防止越界值导致召回语义失真或全量命中。
+    min_score = max(0.0, min(1.0, min_score))
     try:
         top_k = max(1, min(20, int(args.get("top_k") or 5)))
     except (TypeError, ValueError):
@@ -153,7 +160,7 @@ def cmd_search(store, args):
             query,
             top_k=top_k,
             min_score=min_score,
-            user_id=args.get("user_id"),
+            user_id=_scope_user_id(args),
             agent_id=args.get("agent_id"),
         )
         store.log_search(query, top_k, min_score, hits, (time.time() - t0) * 1000)
@@ -228,6 +235,8 @@ def cmd_memory_used(store, args):
     ids = args.get("ids") if isinstance(args.get("ids"), list) else []
     ids = [_checked_id(x) for x in ids[:20]]
     ids = [x for x in ids if x]
+    # L1：按原顺序去重，避免同一条记忆在一次批量回执里重复 hits+1。
+    ids = list(dict.fromkeys(ids))
     if not ids:
         return {"ok": False, "error": "memory_used 需要合法的 ids（本轮回答实际引用/转述了的记忆 id 数组）"}
     # 批量回执在同一把写锁内完成，避免并发 memory_used 丢 hits 递增。
