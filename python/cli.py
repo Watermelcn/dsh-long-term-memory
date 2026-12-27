@@ -92,12 +92,17 @@ def _text(value, limit=2000):
     return str(value or "")[:limit]
 
 
+def _blocked_by_sensitive(content: str) -> bool:
+    """写入侧公共敏感红线：与抽取侧第 0 节同口径，任何显式意图都不可覆盖。"""
+    return bool(_SENSITIVE_RE.search(content))
+
+
 def cmd_add(store, args):
     content = _text(args.get("content"))
     # H1：与抽取侧第 0 节共用同一敏感/隐私红线，显式「记住」例外不可覆盖。
     # 只共用 _SENSITIVE_RE，不共用 _BLOCKED_IDENT_RE（后者仅拦任务特定绝对路径，
     # 通用命令/版本标识在可跨项目复用经验中允许保留）。
-    if _SENSITIVE_RE.search(content):
+    if _blocked_by_sensitive(content):
         return {"ok": False, "error": "SENSITIVE_CONTENT_BLOCKED", "action": "blocked",
                 "detail": "涉及密钥/凭据/会话 id/个人标识等敏感信息，禁止写入记忆；请只写不含原值的抽象规则。"}
     valid_kinds = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
@@ -206,6 +211,10 @@ def cmd_update(store, args):
     mid, content = _checked_id(args.get("id")), _text(args.get("content"))
     if not mid or not content:
         return {"ok": False, "error": "update 需要合法 id 与 content"}
+    # H2：更新与新增共用同一敏感红线；在 store.update 前拦截，避免快照留存敏感副本。
+    if _blocked_by_sensitive(content):
+        return {"ok": False, "error": "SENSITIVE_CONTENT_BLOCKED", "action": "blocked",
+                "detail": "涉及密钥/凭据/会话 id/个人标识等敏感信息，禁止写入记忆；请只写不含原值的抽象规则。"}
     return {"ok": store.update(mid, content)}
 
 

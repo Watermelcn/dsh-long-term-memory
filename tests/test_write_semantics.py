@@ -32,8 +32,22 @@ def main():
         assert out["ok"] is False and out["error"] == "SENSITIVE_CONTENT_BLOCKED", (bad, out)
     assert calls == [], calls
 
-    # 阶段84 口径：通用命令/版本标识不该被误拦
+    # 阶段84 口径的通用命令/版本标识正例（新增与更新共用）
     good = "Windows 下 git -c user.email= 显式传空值避免回退全局邮箱"
+
+    # H2：memory_update 写路径同样受敏感红线约束，快照也不会留存敏感副本
+    upd_calls = []
+    upd_store = SimpleNamespace(update=lambda mid, content: (upd_calls.append((mid, content)), True)[1])
+    for bad in ("把之前那条改成我的 token 是 sk-abcdef1234567890", "昵称改成 session_id=xyz-12345",
+                "api_key: mysecret", "https://example.com/a?x=1",
+                "凭据在 C:\\Users\\me\\.dsh\\.credentials.yaml"):
+        out = cli.cmd_update(upd_store, {"id": "abcdef12", "content": bad})
+        assert out["ok"] is False and out["error"] == "SENSITIVE_CONTENT_BLOCKED", (bad, out)
+    assert upd_calls == [], upd_calls
+    out = cli.cmd_update(upd_store, {"id": "abcdef12", "content": good})
+    assert out["ok"] is True and upd_calls == [("abcdef12", good)], out
+
+    # 阶段84 口径：通用命令/版本标识不该被误拦（写路径）
     out = cli.cmd_add(store, {"content": good, "explicit": True})
     assert out["ok"] is True and len(calls) == 1 and calls[0][1]["strong"] is True, out
 
