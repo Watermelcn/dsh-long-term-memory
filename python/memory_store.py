@@ -552,15 +552,13 @@ class MemoryStore:
                     elif kind_plan == "outdated":
                         self._snapshot("outdated", [old_row])
                         self.conn.execute(
-                            "UPDATE memories SET metadata=json_set(COALESCE(metadata,'{}'),"
-                            "'$.outdated_by', ?, '$.outdated_at', ?), "
-                            "expires_at=?, updated_at=? WHERE id=?",
-                            (new_id, now, now + STALE_TTL_SECONDS, now, old_id),
+                            "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
+                            (new_id, now, old_id),
                         )
                         self._insert(new_id, content, vec, kind, user_id, agent_id, run_id, now,
                                      metadata, strong=strong)
                         action, result_id = "outdated", new_id
-                        detail = f"旧条 {old_id} 已过时并设 60 天衰减，新事实另存"
+                        detail = f"旧条 {old_id} 已过时并标记 superseded_by，退出召回"
                     elif kind_plan == "contradiction":
                         self._snapshot("contradiction", [old_row])
                         self.conn.execute(

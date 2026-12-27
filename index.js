@@ -288,7 +288,7 @@ const toolDefs = [
   },
   {
     name: "memory_search",
-    description: "按语义检索跨会话记忆。用户提到「之前/历史上/我的偏好」或需要过往对话的具体细节时调用；返回「未找到相关记忆」时如实转述，不要编造。",
+    description: "按语义检索跨会话记忆。用户提到「之前/历史上/我的偏好」或需要过往对话的具体细节时调用；status 为 OK / EMPTY / BACKEND_UNAVAILABLE：EMPTY 时如实转述未找到、不要编造，BACKEND_UNAVAILABLE 时如实告知检索不可用、不要断言没有相关记忆。",
     parameters: {
       query: { type: "string", description: "检索问题或关键词。" },
       top_k: { type: "number", description: "可选，返回条数 1-20，默认配置值。" },

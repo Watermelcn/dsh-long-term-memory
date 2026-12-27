@@ -143,16 +143,23 @@ def cmd_search(store, args):
         top_k = 5
     query = _text(args.get("query"))
     t0 = time.time()
-    hits = store.search(
-        query,
-        top_k=top_k,
-        min_score=min_score,
-        user_id=args.get("user_id"),
-        agent_id=args.get("agent_id"),
-    )
-    store.log_search(query, top_k, min_score, hits, (time.time() - t0) * 1000)
+    try:
+        hits = store.search(
+            query,
+            top_k=top_k,
+            min_score=min_score,
+            user_id=args.get("user_id"),
+            agent_id=args.get("agent_id"),
+        )
+        store.log_search(query, top_k, min_score, hits, (time.time() - t0) * 1000)
+    except Exception as exc:
+        # L2：后端故障与「确实没有相关记忆」必须结构化区分，避免误导 agent 编造或断言为空。
+        return {"status": "BACKEND_UNAVAILABLE", "found": False, "hits": [],
+                "error": type(exc).__name__,
+                "note": "检索后端不可用；不要告诉用户没有找到相关记忆。"}
     if not hits:
         return {
+            "status": "EMPTY",
             "found": False,
             "hits": [],
             "note": "未找到相关记忆。如实告诉用户没有找到，不要编造。",
@@ -167,6 +174,7 @@ def cmd_search(store, args):
         ):
             ev_map[row["id"]] = row
     return {
+        "status": "OK",
         "found": True,
         "hits": [
             {
