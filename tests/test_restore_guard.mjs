@@ -64,14 +64,23 @@ const methodOk = res405.statusCode === 405
 console.log('snapshots_post_rejected: ' + (methodOk ? 'PASS' : 'FAIL') + ' (status=' + res405.statusCode + ')')
 allOk = allOk && methodOk
 
-// 状态变更路由必须要求明确 Origin，挡住本机无 Origin 直连。
+// 桌面端 dsh-app:// 同源 POST 无 Origin，放行到参数校验；跨站请求仍须 403。
 const noOriginRes = mockRes()
 const noOriginReq = Readable.from([Buffer.from('{}', 'utf8')])
 noOriginReq.method = 'POST'; noOriginReq.url = '/plugins/long-term-memory/restore'; noOriginReq.headers = {}
 await restoreRoute.handler(noOriginReq, noOriginRes)
-const originOk = noOriginRes.statusCode === 403 && String(noOriginRes.body || '').includes('FORBIDDEN_ORIGIN')
-console.log('missing_origin_rejected: ' + (originOk ? 'PASS' : 'FAIL') + ' (' + noOriginRes.statusCode + ' ' + noOriginRes.body + ')')
+const originOk = noOriginRes.statusCode === 400 && String(noOriginRes.body || '').includes('INVALID_SNAPSHOT_ID')
+console.log('missing_origin_allowed_to_validation: ' + (originOk ? 'PASS' : 'FAIL') + ' (' + noOriginRes.statusCode + ' ' + noOriginRes.body + ')')
 allOk = allOk && originOk
+
+const crossSiteRes = mockRes()
+const crossSiteReq = Readable.from([Buffer.from('{}', 'utf8')])
+crossSiteReq.method = 'POST'; crossSiteReq.url = '/plugins/long-term-memory/restore'
+crossSiteReq.headers = { 'sec-fetch-site': 'cross-site' }
+await restoreRoute.handler(crossSiteReq, crossSiteRes)
+const crossOk = crossSiteRes.statusCode === 403 && String(crossSiteRes.body || '').includes('FORBIDDEN_ORIGIN')
+console.log('cross_site_origin_rejected: ' + (crossOk ? 'PASS' : 'FAIL') + ' (' + crossSiteRes.statusCode + ' ' + crossSiteRes.body + ')')
+allOk = allOk && crossOk
 
 console.log('RESTORE_GUARD_SUMMARY=' + (allOk ? 'ALL_PASS' : 'SOME_FAIL'))
 process.exit(allOk ? 0 : 1)

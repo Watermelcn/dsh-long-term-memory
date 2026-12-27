@@ -50,6 +50,23 @@ function scrubText(value) {
 }
 const safeError = (e) => scrubText(String(e?.scrubbedDetail ?? e?.message ?? e)).slice(0, 800);
 
+/** 同源校验：带 Origin 时严格验本机 loopback 端口；无 Origin 的桌面端 dsh-app:// 同源请求由宿主 webServer 鉴权把关。 */
+export function createSameOrigin(ctx) {
+  return (req) => {
+    if (req.headers?.["sec-fetch-site"] === "cross-site") return false;
+    const origin = req.headers?.origin;
+    if (!origin) return true;
+    try {
+      const u = new URL(origin);
+      if (u.protocol !== "http:") return false;
+      if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") return false;
+      const port = ctx.webServer?.listenedPort ?? ctx.webServer?.server?.address?.()?.port;
+      if (port && Number(u.port || 80) !== Number(port)) return false;
+      return true;
+    } catch { return false; }
+  };
+}
+
 /** 由插件 Config 注入，缺省值在这里兜底（Config 形状见文末）。 */
 const DEFAULTS = {
   pythonPath: "",
@@ -576,20 +593,9 @@ export function apply(ctx, config) {
     };
     const editor = ctx.get?.("configEditor");
     const entry = ctx.fiber?.entry;
-    // 仅允许同源的插件详情页面板调用（Origin 校验）；同进程子进程直连不受影响。
-    // 状态变更路由要求明确 Origin，避免本机低权限进程无 Origin 直连改配置/删记忆。
-    const sameOrigin = (req, { requireOrigin = false } = {}) => {
-      const origin = req.headers?.origin;
-      if (!origin) return !requireOrigin;
-      try {
-        const u = new URL(origin);
-        if (u.protocol !== "http:") return false;
-        if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") return false;
-        const port = ctx.webServer?.listenedPort ?? ctx.webServer?.server?.address?.()?.port;
-        if (port && Number(u.port || 80) !== Number(port)) return false;
-        return true;
-      } catch { return false; }
-    };
+    // 仅允许同源的插件详情页面板调用；桌面端 dsh-app:// 同源 POST 不带 Origin，
+    // 由宿主 webServer 自身鉴权把关，不能因缺少 Origin 一律拒绝（0dd05b1 回归）。
+    const sameOrigin = createSameOrigin(ctx);
 
     try {
       ctx.webServer.register({
@@ -597,7 +603,7 @@ export function apply(ctx, config) {
         path: ROUTE,
         handler: async (req, res) => {
           try {
-            if (!sameOrigin(req, { requireOrigin: req.method === "POST" })) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method === "GET" || req.method === "HEAD") {
               // 用 current() 而非 effect 捕获时的 cfg：configEditor 原地更新配置后
               // 无需重载即可读到新的 permanentLimit 等字段。
@@ -729,7 +735,7 @@ export function apply(ctx, config) {
         path: DELETE_ROUTE,
         handler: async (req, res) => {
           try {
-            if (!sameOrigin(req, { requireOrigin: true })) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method !== "POST") {
               res.statusCode = 405;
               res.setHeader("allow", "POST");
@@ -791,7 +797,7 @@ export function apply(ctx, config) {
         path: RESTORE_ROUTE,
         handler: async (req, res) => {
           try {
-            if (!sameOrigin(req, { requireOrigin: true })) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
+            if (!sameOrigin(req)) { send(res, { ok: false, error: "FORBIDDEN_ORIGIN" }, 403); return; }
             if (req.method !== "POST") {
               res.statusCode = 405;
               res.setHeader("allow", "POST");

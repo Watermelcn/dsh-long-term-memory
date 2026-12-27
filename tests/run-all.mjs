@@ -26,6 +26,7 @@ const tests = [
   'test_recall_semantics.py',
   'test_recall_guards.py',
   'test_scheduler.mjs',
+  'test_same_origin.mjs',
 ];
 let failed = 0;
 for (const t of tests) {

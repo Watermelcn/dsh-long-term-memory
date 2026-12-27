@@ -67,13 +67,14 @@ await check('limit_string_rejected', { permanentLimit: '50' }, 400, 'INVALID_PER
 await check('autoIngest_kept', { autoIngest: false }, 200, '"autoIngest":false')
 await check('autoIngest_bad_kept', { autoIngest: 'yes' }, 400, 'autoIngest 必须是 boolean')
 await check('empty_settings_rejected', {}, 400, 'NO_SETTINGS')
-await check('missing_origin_rejected', { permanentLimit: 50 }, 403, 'FORBIDDEN_ORIGIN', false)
+await check('missing_origin_allowed', { permanentLimit: 50 }, 200, '"permanentLimit":50', false)
 
-const patchOk = edits.length === 4 &&
+const patchOk = edits.length === 5 &&
   edits[0].patch.permanentLimit === 50 &&
   edits[1].patch.permanentLimit === 100 &&
   edits[2].patch.permanentLimit === 200 &&
   edits[3].patch.autoIngest === false &&
+  edits[4].patch.permanentLimit === 50 &&
   edits.every((e) => e.entry && e.entry.id === 'dsh-long-term-memory')
 console.log('editor_patch_whitelist: ' + (patchOk ? 'PASS' : 'FAIL') + ' edits=' + JSON.stringify(edits.map((e) => e.patch)))
 allOk = allOk && patchOk
