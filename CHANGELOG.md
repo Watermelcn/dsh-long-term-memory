@@ -2,6 +2,14 @@
 
 本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
 
+## [1.3.1](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.3.0...v1.3.1) (2026-12-27)
+
+### 🐛 修复
+
+* 关闭 user_id 覆盖侧门并补全召回护栏与契约口径 ([c6b4615](https://github.com/Watermelcn/dsh-long-term-memory/commit/c6b46157cd0eda6536de6fef5709f319a6a01194))
+* 积压增量补扫改为活动后单次延时并补齐诊断 ([03f6199](https://github.com/Watermelcn/dsh-long-term-memory/commit/03f61997272c921fb3beeb49bbb88e31feab570e))
+* 补扫持续空闲按周期复查并修正诊断口径 ([b270acd](https://github.com/Watermelcn/dsh-long-term-memory/commit/b270acd06e278d43bfb7a7030e9b17f78981bd87))
+
 ## [1.3.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.2.1...v1.3.0) (2026-12-27)
 
 ### ✨ 新功能
