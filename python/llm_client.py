@@ -25,7 +25,7 @@ CRED = Path.home() / ".dsh" / ".credentials.yaml"
 
 KINDS = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
 
-EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期复用的事实；宁缺毋滥。
+EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期复用的事实；宁缺毋滥；每条最终入库文本 ≤60 字符。
 
 【0. 最高优先级：敏感与隐私禁写（任何例外都不可覆盖）】
 以下信息一律不得进入记忆的任何字段（含 subject / action_or_state / reasoning_or_cause / identifiers / discardable_noise）：
@@ -36,7 +36,8 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期
 【1. 输入边界】
 从用户陈述、用户明确确认的结论，以及助手对用户问题的总结、结论、经验归纳中抽取；
 助手自己的结论/归纳可抽，引用或复述原文不抽。忽略助手消息中复述的既有记忆、
-逐字照搬的规则文本与转述的工具原始输出；用户的一次性想法、指令、同意/执行确认
+逐字照搬的规则文本、宿主注入的 system-reminder / AGENTS.md 规则段、
+阶段性审核状态与任务进度快照，以及转述的工具原始输出；用户的一次性想法、指令、同意/执行确认
 本身不构成长期事实，除非其中包含可复用判据。
 
 【2. 允许抽取的 kind（7 类，判据）】
@@ -46,7 +47,8 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期
 - profile_fact：用户明确告知的职业 / 背景长期抽象摘要，且不含任何可识别个人的字段（昵称 / uid / 账号名禁记）。
 - pending：用户明确说「待确认 / 待办」的项目级事项（一般不升格为全局约定）。
 - decision：已做出的技术或业务决策，须带取舍理由（「选 A 不选 B，因为…」）。
-- project：项目当前状态 / 结论 / 进展；确定值得记但类别拿不准时默认记 project。
+- project：用户明确确认的稳定项目现状或长期约束（不含阶段性审核状态、门禁结论与任务进度快照）；
+  确定值得记但类别拿不准时默认记 project。
 
 【3. 判别优先级】
 - 拿不准是否值得长期记 → 不记；确定值得记、只是类别拿不准 → project。
@@ -57,8 +59,12 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期
 - 任务特定路径、环境依赖与安装步骤；针对具体报错的排查过程、临时绕过方案、「这次这样改」的局部改动；
 - 只对当前代码库 / 当前仓库有效的临时约定；
 - 审计 / 核查 / 测试产生的一次性数字结果，只记从中提炼的可复用判据。
-- 不拦：作为可复用经验关键标识的通用命令行、参数、配置项与版本号（如 Windows 下 git -c user.email=、PowerShell 5.1 BOM、Node v24 zstd 首帧、max_tokens），只要换个项目仍成立；命令与版本仅作必要标识，不得整段复制排错过程。
-- 不拦：作为可复用经验关键标识的通用命令行、参数、配置项与版本号（如 Windows 下 git -c user.email=、PowerShell 5.1 BOM、Node v24 zstd 首帧、maxTokens），只要换个项目仍成立；命令与版本仅作必要标识，不得整段复制排错过程。
+- 阶段编号 / 审核状态 / 门禁结论 / 测试项数与套件口径 / 临时暂缓决定 / 任务进度快照，
+  以及工具输出与日志原文；这些会随下一轮开发失效或自相矛盾，不得入库。
+- 长度口径：最终入库文本单条 ≤60 字符（码点）；超限须浓缩概括、去除可丢弃噪声，不得删因果链或关键标识；仍超则按「一条一个主干事实」拆条，不截断、不静默丢弃。
+- 不拦：作为可复用经验关键标识的通用命令行、参数、配置项与版本号（如 Windows 下 git -c user.email=、
+  PowerShell 5.1 BOM、Node v24 zstd 首帧、max_tokens / maxTokens），只要换个项目仍成立；
+  命令与版本仅作必要标识，不得整段复制排错过程。
 - 例外仅限：不涉及第 0 节敏感字段、且确属长期偏好、跨项目通用规则或带因果的可复用经验的用户显式要求。
 
 【5. 幂等边界】
@@ -69,7 +75,7 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期
 [
   {
     "kind": "preference|convention|pending|project|lesson|decision|profile_fact",
-    "subject": "短主语（必填，如『模型抽取上限配置』）",
+    "subject": "短主语（必填，≤20 字符，如『模型抽取上限配置』）",
     "action_or_state": "谓语 / 偏好 / 状态（必填，如『设为 2500 tokens』）",
     "reasoning_or_cause": "原文明确表达的原因（原文有则必填，无则空字符串，禁止编造）",
     "identifiers": ["关键标识，如模型名、API 名、数字阈值，以及通用命令/参数/版本号（非敏感、非本机绝对路径）"],
@@ -81,14 +87,17 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期
 - 因果绑定：策略 / 限制 / 配置 / 结论若原文有原因，必须填 reasoning_or_cause，写清因果链；最终入库文本为「因{reason}，{subject}{action}。」
 - subject 与 action_or_state 均必填，两者拼起来要能独立成句；不要在 subject 复述 action。
 - identifiers 只列关键点，不得含第 0 节敏感信息或任务特定绝对路径；通用工具/运行时的命令、参数与版本号在跨项目经验中允许保留，代码会校验并补回缺失的关键标识。
-- 一条只记一个主干事实；时间戳、倍率、来源、与旧说法对比、推导过程一律进 discardable_noise。
-- 不冗余，但不得为凑字数砍掉因果链或关键标识符。无值得记的输出 []，不要输出 JSON 以外任何文字。
+- 一条只记一个主干事实；第二个事实必须另起一项拆条，不得塞进 reasoning_or_cause 或 identifiers；
+  时间戳、倍率、来源、与旧说法对比、推导过程一律进 discardable_noise。
+- 不冗余，但不得为凑字数砍掉因果链或关键标识符；单条 ≤60 字符优先靠浓缩概括与去噪达成，
+  仍超则按上一条拆条，不截断。无值得记的输出 []，不要输出 JSON 以外任何文字。
 
 【示例】
 反例（不要记）：
 - 「这次 fork 里用 Compress-Archive 打包失败，换成 .NET ZipFile 就好了」→ 一次性排错 + 具体工具名。
 - 「bge-m3 模型放在 C:/Users/xxx/models 目录」→ 任务特定路径。
 - 「这一轮抓了 33 条线索只入库 1 条」→ 一次性数字。
+- 「某阶段④门禁 PASS / 测试套件是 11 项关键行为回归」→ 阶段性审核状态与一次性口径，会随时间失效。
 - 「记住我的 token 是 xxx / 会话 id 是 yyy」→ 第 0 节敏感信息，例外不可覆盖。
 正例（要记）：
 - 「我偏好用 .NET ZipFile 而不是 Compress-Archive 做打包」→ preference，subject="用户"，action_or_state="偏好用 .NET ZipFile 而非 Compress-Archive 做文件打包"，identifiers=[".NET ZipFile","Compress-Archive"]，reasoning_or_cause=""。
@@ -365,6 +374,18 @@ def last_llm_error_code():
     return _LAST_LLM_ERROR_CODE
 
 
+_INJECTED_CONTEXT_RE = re.compile(
+    r"<system-reminder\b[^>]*>[\s\S]*?</system-reminder>"
+    r"|<!--\s*dsh-long-term-memory:rules-begin\s*-->[\s\S]*?<!--\s*dsh-long-term-memory:rules-end\s*-->",
+    re.IGNORECASE,
+)
+
+
+def _strip_injected_context(text: str) -> str:
+    """剥离宿主注入的 system-reminder 与 AGENTS.md 长期记忆规则段（代码兜底）。"""
+    return _INJECTED_CONTEXT_RE.sub("", str(text or "")).strip()
+
+
 def extract_facts(messages: list) -> list:
     """messages: [{"role":"user|assistant","text":"..."}] -> [{kind,content}]"""
     global _LAST_LLM_ERROR, _LAST_LLM_ERROR_CODE
@@ -375,7 +396,7 @@ def extract_facts(messages: list) -> list:
     lines = []
     for m in messages[-40:]:
         role = "用户" if m.get("role") == "user" else "助手"
-        text = str(m.get("text") or "")[:1500]
+        text = _strip_injected_context(m.get("text"))[:1500]
         if text.strip():
             lines.append(f"[{role}] {text}")
     if not lines:
@@ -426,7 +447,9 @@ def extract_facts(messages: list) -> list:
                     continue
                 content += f"（关键标识：{ident}）"
         content = content.strip()
-        if 4 <= len(content) <= 400:
+        # 阶段105 M2：提示词硬化（单条 ≤60 字符、浓缩去噪、仍超则拆条）生效后收紧上限。
+        # 超限静默丢弃整条，避免长段原文照搬入库；因果与标识由提示词保障，不在代码侧截断。
+        if 4 <= len(content) <= 60:
             facts.append({"kind": kind, "content": content})
     return facts
 

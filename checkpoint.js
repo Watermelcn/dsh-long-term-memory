@@ -82,6 +82,13 @@ export function findSessionLogs(root = SESSION_ROOT) {
   return out;
 }
 
+// 宿主会把 AGENTS.md 规则段与 system-reminder 注入 user/message；
+// 它们不是用户陈述，必须在送入抽取前剥离，避免被当成用户事实逐字记住。
+const stripInjectedContext = (text) => String(text || "")
+  .replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "")
+  .replace(/<!--\s*dsh-long-term-memory:rules-begin\s*-->[\s\S]*?<!--\s*dsh-long-term-memory:rules-end\s*-->/gi, "")
+  .trim();
+
 /** 解压+解析一个日志，返回 {messages:[{seq,role,text}], maxSeq}。读取失败返回 null。 */
 export function readLog(file) {
   let text;
@@ -100,7 +107,7 @@ export function readLog(file) {
     if (o.type === "user/message") {
       const content = o.data?.content;
       if (Array.isArray(content)) {
-        const t = content.filter((b) => b?.type === "text").map((b) => b.text).join("");
+        const t = stripInjectedContext(content.filter((b) => b?.type === "text").map((b) => b.text).join(""));
         if (t.trim()) messages.push({ seq: o.seq, role: "user", text: t });
       }
     } else if (o.type === "assistant/message") {
@@ -108,6 +115,7 @@ export function readLog(file) {
       let t = "";
       if (Array.isArray(content)) t = content.filter((b) => b?.type === "text").map((b) => b.text).join("");
       else if (typeof content === "string") t = content;
+      t = stripInjectedContext(t);
       if (t.trim()) messages.push({ seq: o.seq, role: "assistant", text: t });
     }
   }

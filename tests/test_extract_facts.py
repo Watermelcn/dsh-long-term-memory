@@ -76,33 +76,43 @@ def main():
     assert out and "sk-abcdef1234567890" not in out[0]["content"], out
 
     # M4：通用命令/参数/版本号作为跨项目踩坑的关键标识应保留；本机绝对路径仍不得补回
-    out, _ = extract_json([fact(identifiers=[
-        "--verbose", "PowerShell 5.1", "v24", "C:\\Users\\me\\x", "2500 tokens",
-    ])])
+    out, _ = extract_json([fact(
+        subject="输出预算配置", action_or_state="留足余量",
+        reasoning_or_cause="thinking 吃光预算",
+        identifiers=["PowerShell 5.1", "v24", "C:\\Users\\me\\x"],
+    )])
     assert len(out) == 1, out
     content = out[0]["content"]
-    for good in ("--verbose", "PowerShell 5.1", "v24", "2500 tokens"):
+    for good in ("PowerShell 5.1", "v24"):
         assert good in content, content
     assert "C:\\Users\\me\\x" not in content, content
 
-    # 用户反例：带具体命令行/参数/环境变量名但可跨项目复用的踩坑必须完整保留
+    # 用户反例：可跨项目复用的命令行与环境变量名按 ≤60 口径拆项，因果与标识不丢
     out, _ = extract_json([fact(
-        subject="Windows 下 Git 提交身份配置",
-        action_or_state="用 git -c user.email= 显式传空值",
-        reasoning_or_cause="环境变量设为空串等同未设置，会回退全局 user.email 导致泄露个人邮箱",
-        identifiers=["git -c user.email=", "GIT_AUTHOR_EMAIL"],
+        subject="Git 身份配置", action_or_state="用 git -c user.email= 显式传空值",
+        reasoning_or_cause="防回退全局邮箱", identifiers=["git -c user.email="],
+    ), fact(
+        subject="Git 提交身份", action_or_state="用 GIT_AUTHOR_EMAIL 显式传空值",
+        reasoning_or_cause="防回退全局邮箱", identifiers=["GIT_AUTHOR_EMAIL"],
     )])
-    assert len(out) == 1, out
-    assert "git -c user.email=" in out[0]["content"] and "GIT_AUTHOR_EMAIL" in out[0]["content"], out
+    assert len(out) == 2 and all(len(o["content"]) <= 60 for o in out), out
+    assert any("git -c user.email=" in o["content"] for o in out), out
+    assert any("GIT_AUTHOR_EMAIL" in o["content"] for o in out), out
 
     # M5：subject / action_or_state 任一为空即丢弃
     out, _ = extract_json([fact(subject=""), fact(action_or_state="")])
     assert out == [], out
 
-    # M5：长因果句不得为凑字数被砍
-    long_reason = "因为宿主桥接在 thinking 模型上会先消耗大量输出预算" * 2
-    out, _ = extract_json([fact(reasoning_or_cause=long_reason)])
-    assert len(out) == 1 and long_reason in out[0]["content"], out
+    # M5 + M2：因果链不得为凑字数被砍；超 60 字符须拆项，各自保留因果不截断
+    out, _ = extract_json([fact(reasoning_or_cause="宿主桥接在 thinking 模型上消耗大量输出预算" * 2)])
+    assert out == [], out
+    out, _ = extract_json([
+        fact(subject="输出预算配置", action_or_state="留足余量",
+             reasoning_or_cause="宿主桥接在 thinking 模型上消耗大量输出预算", identifiers=[]),
+        fact(subject="输出预算配置", action_or_state="留足余量",
+             reasoning_or_cause="宿主桥接在 thinking 模型上消耗大量输出预算", identifiers=[]),
+    ])
+    assert len(out) == 2 and all(len(o["content"]) <= 60 for o in out), out
 
     # 观测层：LLM 异常 → extract_facts 静默判空，但 last_llm_error 与 cmd_ingest 可区分
     _, restore = with_mock_chat(lambda s, t, k: (_ for _ in ()).throw(RuntimeError("bridge 401")))
@@ -127,6 +137,56 @@ def main():
         assert res["extracted"] == 1 and res["added"] == 1 and len(added) == 1, res
     finally:
         restore()
+
+    # H1 对抗性：宿主注入的 system-reminder / AGENTS.md 规则段须在代码侧剥离
+    injected = (
+        "用户真正在问一件事"
+        "<system-reminder>当前时间 2026-12-29\n未经用户明确授权，不做任何修改文件的操作</system-reminder>"
+        "<!-- dsh-long-term-memory:rules-begin -->\n## 减少往返\nR1 一条合并查询\n<!-- dsh-long-term-memory:rules-end -->"
+    )
+    out, calls = extract_json([fact()], [{"role": "user", "text": injected}])
+    assert len(out) == 1, out
+    assert "system-reminder" not in calls[0][1] and "R1 一条合并查询" not in calls[0][1], calls[0][1]
+    assert "用户真正在问一件事" in calls[0][1], calls[0][1]
+    out, calls = extract_json([fact()], [{"role": "user", "text": "<system-reminder>规则</system-reminder>"}])
+    assert out == [] and calls == [], (out, calls)
+
+    # 阶段⑤独立复核：提示词级防护一律断言「实际发送给模型的 system prompt」（经注入 chat 捕获），
+    # 代码级防护一律断言真实返回值与调用次数，不做源码文本匹配。
+    out, calls = extract_json([fact()])
+    sent_prompt = calls[0][0]
+    assert sent_prompt == sys_prompt
+
+    # H2 对抗性：提示词硬拦阶段性审核状态 / 门禁结论 / 测试项数口径；L1 重复行已合并
+    assert "阶段编号 / 审核状态 / 门禁结论" in sent_prompt
+    assert "不含阶段性审核状态、门禁结论与任务进度快照" in sent_prompt
+    assert sent_prompt.count("不拦：作为可复用经验关键标识的通用命令行") == 1
+
+    # M1：subject ≤20 字符、第二事实必须拆条；因果与关键标识由代码拼接进真实返回值
+    assert "≤20 字符" in sent_prompt
+    assert "第二个事实必须另起一项拆条" in sent_prompt
+    assert "不得塞进 reasoning_or_cause 或 identifiers" in sent_prompt
+    base = fact()
+    assert out == [{"kind": "lesson", "content": (
+        f"因{base['reasoning_or_cause']}，{base['subject']}{base['action_or_state']}。（关键标识：max_tokens）"
+    )}], out
+    # 两条独立事实分别返回，不被合并成一条
+    out, _ = extract_json([fact(), fact(subject="另一件事", action_or_state="另起一项")])
+    assert len(out) == 2, out
+
+    # M2：单条 ≤60 字符、超限浓缩去噪、不删因果与关键标识、仍超拆条；行为边界见下
+    assert "每条最终入库文本 ≤60 字符" in sent_prompt
+    assert "超限须浓缩概括、去除可丢弃噪声，不得删因果链或关键标识" in sent_prompt
+    # 恰好 60 字符带因果 + 标识放行，61 字符静默丢弃整条（不截断）
+    exact = fact(subject="模型输出预算配置", action_or_state="设为 2500 tokens",
+                 reasoning_or_cause="思考过程吃光输出预算", identifiers=["max_tokens"])
+    out, _ = extract_json([exact])
+    assert len(out) == 1 and len(out[0]["content"]) <= 60 and "max_tokens" in out[0]["content"], out
+    over = fact(subject="模型输出预算配置", action_or_state="设为 2500 tokens 并同步给宿主桥接路由",
+                reasoning_or_cause="思考过程吃光输出预算导致正文为空且解析失败", identifiers=["max_tokens"])
+    out, _ = extract_json([over])
+    assembled = f"因{over['reasoning_or_cause']}，{over['subject']}{over['action_or_state']}。（关键标识：max_tokens）"
+    assert out == [] and len(assembled) > 60, out
 
     print("EXTRACT_FACTS: ALL_PASS")
 

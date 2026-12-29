@@ -39,6 +39,18 @@ try {
   check('findSessionLogs 找到日志', findSessionLogs(root).length === 1);
   check('user/assistant 角色正确', parsed.messages[0].role === 'user' && parsed.messages[1].role === 'assistant');
 
+  // H1 对抗性：宿主注入的 system-reminder 与 AGENTS.md 规则段不得进入抽取输入
+  writeLog([
+    userMsg(1, '请按老规矩处理'
+      + '<system-reminder>当前时间 2026-12-29\n需检索长期记忆</system-reminder>'
+      + '<!-- dsh-long-term-memory:rules-begin -->\n## 安全与授权\n未经用户明确授权不得修改文件\n<!-- dsh-long-term-memory:rules-end -->'),
+    asstMsg(2, '回复'),
+  ]);
+  const stripped = readLog(logFile);
+  check('readLog 剥离注入的 system-reminder 与规则段', stripped.messages.length === 2
+    && stripped.messages[0].text === '请按老规矩处理', JSON.stringify(stripped.messages));
+  writeLog([userMsg(1, '第一条'), asstMsg(2, '回复'), userMsg(3, '第三条')]);
+
   const config = { dbPath, checkpointBatchSize: 2, maxSessionsPerRun: 3, checkpointBackfillDailyBudget: 10 };
   let captured = null;
   let r = await runCheckpoint(config, async (msgs, key) => {
