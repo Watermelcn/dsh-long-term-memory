@@ -465,15 +465,35 @@ def cmd_recheck(store, args):
                 if op[0] == "merged":
                     store._snapshot("recheck-merge", [old_row, new_row])
                     now = int(time.time())
+                    # 与 add() 的 merge 分支同口径：任一侧为永久 strong 时，融合结果继承永久 strong。
+                    old_permanent = (old_row["evidence"] == "strong" and old_row["expires_at"] is None)
+                    new_permanent = (new_row["evidence"] == "strong" and new_row["expires_at"] is None)
+                    inherit_strong = old_permanent or new_permanent
+                    merge_meta = json.loads(new_row["metadata"] or "{}")
+                    if not isinstance(merge_meta, dict):
+                        merge_meta = {}
+                    if inherit_strong:
+                        src_meta = json.loads(old_row["metadata"] or "{}") if old_permanent else merge_meta
+                        if isinstance(src_meta, dict) and src_meta.get("evidence_reason"):
+                            merge_meta["evidence_reason"] = src_meta["evidence_reason"]
+                        merge_meta.pop("demoted_reason", None)
+                    merge_meta["updated_at"] = now
                     store.conn.execute(
                         "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
                         (newer, now, older),
                     )
                     store.conn.execute(
-                        "UPDATE memories SET content=?, embedding=?, updated_at=? WHERE id=?",
-                        (op[1], op[2], now, newer),
+                        "UPDATE memories SET content=?, embedding=?, updated_at=?, evidence=?, expires_at=?, metadata=? WHERE id=?",
+                        (op[1], op[2], now, "strong" if inherit_strong else new_row["evidence"],
+                         None if inherit_strong else new_row["expires_at"],
+                         json.dumps(merge_meta, ensure_ascii=False), newer),
                     )
-                    changed.append({"old": older, "new": newer, "action": "merged", "sim": c["sim"], "tier": c["tier"]})
+                    if inherit_strong:
+                        warn = store._check_permanent_limit(now, newer, new_row["scope_user_id"] or DEFAULT_USER_ID)
+                    entry = {"old": older, "new": newer, "action": "merged", "sim": c["sim"], "tier": c["tier"]}
+                    if inherit_strong and warn:
+                        entry["warning"] = warn
+                    changed.append(entry)
                 else:
                     store._snapshot("recheck-dedup", [old_row])
                     store.conn.execute(

@@ -546,14 +546,32 @@ class MemoryStore:
                                 detail += "；已是永久 strong"
                     elif kind_plan == "merge":
                         merged, new_vec = plan[3], plan[4]
+                        # 融合只是把同一事实的详略两版合一，不得把旧条的永久/strong
+                        # 降级为 30 天 TTL 的 weak；显式「记住 X」同样继承。
+                        inherit_strong = strong or (
+                            old_row["evidence"] == "strong" and old_row["expires_at"] is None
+                        )
+                        merge_meta = dict(metadata or {})
+                        if inherit_strong and "evidence_reason" not in merge_meta:
+                            try:
+                                old_meta = json.loads(old_row["metadata"] or "{}")
+                                if isinstance(old_meta, dict) and old_meta.get("evidence_reason"):
+                                    merge_meta["evidence_reason"] = old_meta["evidence_reason"]
+                            except (ValueError, TypeError):
+                                pass
                         self._snapshot("merge", [old_row])
                         self.conn.execute(
                             "UPDATE memories SET superseded_by=?, updated_at=? WHERE id=?",
                             (new_id, now, old_id),
                         )
-                        self._insert(new_id, merged, new_vec, kind, user_id, agent_id, run_id, now, metadata)
+                        self._insert(new_id, merged, new_vec, kind, user_id, agent_id, run_id, now,
+                                     merge_meta, strong=inherit_strong)
+                        if inherit_strong:
+                            warning = self._check_permanent_limit(now, new_id, user_id)
                         action, result_id = "merged", new_id
                         detail = f"融合旧条 {old_id} 的详略两版为一"
+                        if inherit_strong:
+                            detail += "；继承永久 strong"
                     elif kind_plan == "outdated":
                         self._snapshot("outdated", [old_row])
                         self.conn.execute(
