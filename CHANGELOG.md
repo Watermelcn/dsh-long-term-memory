@@ -2,6 +2,17 @@
 
 本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
 
+## [1.4.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.3.1...v1.4.0) (2026-12-29)
+
+### ✨ 新功能
+
+* 桥接路由声明匿名鉴权并支持详情页模型目录选择 ([da8c2b8](https://github.com/Watermelcn/dsh-long-term-memory/commit/da8c2b811c920016319c14b083e799fcffd56633))
+
+### 🐛 修复
+
+* 放行桌面端 dsh-app:// 同源 POST，修复安装规则 403 ([0237fdc](https://github.com/Watermelcn/dsh-long-term-memory/commit/0237fdc9b4ef16fc5f110e874235754dc85f8cec))
+* 细分 LLM 桥接错误码并统一补扫诊断与零抽取契约 ([acdb555](https://github.com/Watermelcn/dsh-long-term-memory/commit/acdb5556a21f03fab645f4642bccf507e0175068))
+
 ## [1.3.1](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.3.0...v1.3.1) (2026-12-27)
 
 ### 🐛 修复
