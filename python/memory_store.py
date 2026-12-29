@@ -474,6 +474,7 @@ class MemoryStore:
         run_id: Optional[str] = None,
         metadata: Optional[dict] = None,
         strong: bool = False,
+        touch_on_duplicate: bool = True,
     ) -> AddResult:
         content = content.strip()
         if not content:
@@ -521,7 +522,11 @@ class MemoryStore:
                 ).fetchone()
                 if old_row:
                     if kind_plan == "duplicate":
-                        self.touch(old_id, now=now, commit=False)
+                        # 自动抽取路径（touch_on_duplicate=False）无用户回执，
+                        # 重复命中只计 duplicate，不刷 TTL、不升格 strong；
+                        # memory_add 判重与 memory_used 回执保留原有续期语义。
+                        if touch_on_duplicate:
+                            self.touch(old_id, now=now, commit=False)
                         action, result_id, detail = "duplicate", old_id, plan[3]
                         # M4：显式「记住 X」命中重复时，必须把旧条升格为永久 strong，
                         # 否则工具承诺的「直接转为 strong 永久记忆」落空。

@@ -34,7 +34,10 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期
 - 只写单向摘要与可复用判据，绝不写原始值。即使用户显式说「记住」，涉及上述字段也必须跳过，或只保留不含敏感值的抽象规则；返回 [] 是正确选择。
 
 【1. 输入边界】
-只从用户陈述或用户明确确认的结论中抽取；忽略助手复述的既有记忆、规则文本与工具输出。
+从用户陈述、用户明确确认的结论，以及助手对用户问题的总结、结论、经验归纳中抽取；
+助手自己的结论/归纳可抽，引用或复述原文不抽。忽略助手消息中复述的既有记忆、
+逐字照搬的规则文本与转述的工具原始输出；用户的一次性想法、指令、同意/执行确认
+本身不构成长期事实，除非其中包含可复用判据。
 
 【2. 允许抽取的 kind（7 类，判据）】
 - preference：用户「通常 / 一直 / 习惯」如何的长期偏好；「这次 / 暂时 / 今天」不算。
@@ -55,6 +58,7 @@ EXTRACT_SYSTEM = """你是长期记忆抽取器。只提取值得跨会话长期
 - 只对当前代码库 / 当前仓库有效的临时约定；
 - 审计 / 核查 / 测试产生的一次性数字结果，只记从中提炼的可复用判据。
 - 不拦：作为可复用经验关键标识的通用命令行、参数、配置项与版本号（如 Windows 下 git -c user.email=、PowerShell 5.1 BOM、Node v24 zstd 首帧、max_tokens），只要换个项目仍成立；命令与版本仅作必要标识，不得整段复制排错过程。
+- 不拦：作为可复用经验关键标识的通用命令行、参数、配置项与版本号（如 Windows 下 git -c user.email=、PowerShell 5.1 BOM、Node v24 zstd 首帧、maxTokens），只要换个项目仍成立；命令与版本仅作必要标识，不得整段复制排错过程。
 - 例外仅限：不涉及第 0 节敏感字段、且确属长期偏好、跨项目通用规则或带因果的可复用经验的用户显式要求。
 
 【5. 幂等边界】
@@ -132,16 +136,40 @@ def _safe_http_error(kind: str, exc: Exception) -> RuntimeError:
     return RuntimeError(f"{kind} 返回 HTTP {status}" if status else f"{kind} 网络不可用")
 
 
+_LAST_LLM_ERROR_CODE = None
+
+# 宿主 llm.stream 异常码白名单：只映射到固定错误码，绝不把 e.code 原文回传/落盘。
+_BRIDGE_CODE_MAP = {
+    "UNAUTHORIZED": "LLM_BRIDGE_UNAUTHORIZED",
+    "AUTH_REQUIRED": "LLM_BRIDGE_UNAUTHORIZED",
+    "HTTP_401": "LLM_BRIDGE_UNAUTHORIZED",
+    "NO_LLM_SERVICE": "LLM_BRIDGE_NO_SERVICE",
+    "NO_ADAPTER": "LLM_BRIDGE_NO_SERVICE",
+    "RATE_LIMITED": "LLM_BRIDGE_RATE_LIMITED",
+    "ABORTED": "LLM_BRIDGE_STREAM_ERROR",
+    "TIMEOUT": "LLM_BRIDGE_STREAM_ERROR",
+    "STREAM_ERROR": "LLM_BRIDGE_STREAM_ERROR",
+    "CONCURRENCY": "LLM_BRIDGE_STREAM_ERROR",
+}
+
+
+def _llm_fail(code: str, message: str) -> RuntimeError:
+    """记录固定错误码并返回脱敏异常；错误码可跨进程透出，绝不携带 URL / 响应体。"""
+    global _LAST_LLM_ERROR_CODE
+    _LAST_LLM_ERROR_CODE = code
+    return RuntimeError(message)
+
+
 def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
     """回调宿主插件的本地 LLM 桥接路由，复用宿主订阅通道。"""
     url = os.environ.get("MEMORY_LLM_BRIDGE_URL")
     if not url:
-        raise RuntimeError("host 后端缺少 MEMORY_LLM_BRIDGE_URL")
+        raise _llm_fail("LLM_BRIDGE_ERROR", "host 后端缺少 MEMORY_LLM_BRIDGE_URL")
     body = json.dumps(
         {
             "system": system,
             "text": user_text,
-            "max_tokens": max_tokens,
+            "maxTokens": max_tokens,
             "model": os.environ.get("MEMORY_LLM_MODEL", "hy4flash"),
             "provider": "workbuddy",
         }
@@ -160,13 +188,24 @@ def _chat_host(system: str, user_text: str, max_tokens: int) -> str:
         with urllib.request.urlopen(req, timeout=100) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        raise _safe_http_error("LLM 桥接", exc) from None
+        status = getattr(exc, "code", None)
+        if status in (401, 403):
+            code = "LLM_BRIDGE_UNAUTHORIZED"
+        elif status == 429:
+            code = "LLM_BRIDGE_RATE_LIMITED"
+        elif isinstance(status, int) and status >= 500:
+            code = "LLM_BRIDGE_UNAVAILABLE"
+        else:
+            code = "LLM_BRIDGE_ERROR"
+        raise _llm_fail(code, str(_safe_http_error("LLM 桥接", exc))) from None
     except urllib.error.URLError:
-        raise RuntimeError("LLM 桥接网络不可用") from None
+        raise _llm_fail("LLM_BRIDGE_STREAM_ERROR", "LLM 桥接网络不可用") from None
     except (ValueError, TypeError):
-        raise RuntimeError("LLM 桥接返回格式异常") from None
+        raise _llm_fail("LLM_PARSE_ERROR", "LLM 桥接返回格式异常") from None
     if not data.get("ok"):
-        raise RuntimeError("LLM 桥接失败（错误详情已脱敏）")
+        raw_code = data.get("code")
+        code = _BRIDGE_CODE_MAP.get(raw_code, "LLM_BRIDGE_ERROR") if isinstance(raw_code, str) else "LLM_BRIDGE_ERROR"
+        raise _llm_fail(code, "LLM 桥接失败（错误详情已脱敏）")
     return str(data.get("answer", "")).strip()
 
 
@@ -310,6 +349,10 @@ _SENSITIVE_RE = re.compile(
 _BLOCKED_IDENT_RE = re.compile(
     r"(?i)([A-Za-z]:\\|\\\\Users\\\\|/(?:Users|home|tmp)/)"
 )
+# 个人目录绝对路径兜底：只拦含用户主目录的路径，不误伤通用命令/版本标识。
+_PERSONAL_PATH_RE = re.compile(
+    r"(?i)([A-Za-z]:\\Users\\|\\\\Users\\|/(?:Users|home)/[^/\s\"']+)"
+)
 
 
 def last_llm_error():
@@ -317,10 +360,16 @@ def last_llm_error():
     return _LAST_LLM_ERROR
 
 
+def last_llm_error_code():
+    """返回最近一次 extract_facts 的固定错误码（脱敏），无异常返回 None。"""
+    return _LAST_LLM_ERROR_CODE
+
+
 def extract_facts(messages: list) -> list:
     """messages: [{"role":"user|assistant","text":"..."}] -> [{kind,content}]"""
-    global _LAST_LLM_ERROR
+    global _LAST_LLM_ERROR, _LAST_LLM_ERROR_CODE
     _LAST_LLM_ERROR = None
+    _LAST_LLM_ERROR_CODE = None
     if not messages:
         return []
     lines = []
@@ -339,6 +388,10 @@ def extract_facts(messages: list) -> list:
         data = json.loads(_strip_fence(raw))
     except Exception as exc:
         _LAST_LLM_ERROR = type(exc).__name__
+        if _LAST_LLM_ERROR_CODE is None:
+            _LAST_LLM_ERROR_CODE = (
+                "LLM_PARSE_ERROR" if isinstance(exc, (ValueError, TypeError)) else "LLM_UNAVAILABLE"
+            )
         _diag("extract_facts", exc)
         return []
     if not isinstance(data, list):
@@ -362,8 +415,8 @@ def extract_facts(messages: list) -> list:
         if not subject or not action:
             continue
         content = f"因{reason}，{subject}{action}。" if reason else f"{subject}{action}。"
-        # 敏感信息兜底：具体凭据/URL/会话 id 形态一律丢弃，与提示词第 0 节同口径。
-        if _SENSITIVE_RE.search(content):
+        # 敏感信息兜底：具体凭据/URL/会话 id 与个人目录绝对路径一律丢弃，与提示词第 0 节同口径。
+        if _SENSITIVE_RE.search(content) or _PERSONAL_PATH_RE.search(content):
             continue
         # 标识符校验：LLM 可能因浓缩漏掉关键点，代码检查并补回（不盲扫正则，
         # 只核对结构化 identifiers 字段里列出的内容；补回走同一套敏感/拦截校验）。

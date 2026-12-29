@@ -1,5 +1,5 @@
 /**
- * 积压增量补扫调度器（阶段90）：最后一次活动后单次延时触发，而非固定周期轮询 + 时间戳双条件。
+ * 积压增量补扫调度器（阶段90 引入，阶段91 起持续空闲每轮重排）：最后一次活动后单次延时触发，而非固定周期轮询 + 时间戳双条件。
  * 消除 setInterval 与空闲门槛的相位错位（180–360s 漂移），且外部依赖全部注入，
  * 可被调度器级行为测试用假时钟 / 假 ctx.on 直接驱动。
  */
@@ -26,6 +26,7 @@ export function createIdleBackfillScheduler({
   log = () => {},
   warn = () => {},
   state = {},
+  persistSkip = null,
 } = {}) {
   const idleSecs = (cfg) => Math.max(30, Number(cfg.checkpointBackfillIdleSeconds) || 180);
   let idleTimer = null;
@@ -39,6 +40,8 @@ export function createIdleBackfillScheduler({
       idleAgeSec: Math.max(0, Math.floor((now() - lastActivityAt) / 1000)),
       ...extra,
     };
+    // 持久化钩子由宿主注入；单测无钩子时不落盘，不污染真实账本。
+    try { persistSkip?.(reason, extra); } catch (error) { warn("持久化跳过原因失败：" + String(error?.message ?? error)); }
   };
 
   const arm = () => {
@@ -90,7 +93,7 @@ export function createIdleBackfillScheduler({
         };
         state.lastBackfillSkip = null;
         if (report?.ingested || report?.skipped) {
-          log(`积压增量补扫: pending=${probeResult.pending} ingested=${report.ingested} facts=${report.facts} added=${report.added} budget=${report.budget?.messages}/${report.budget?.limit} exhausted=${Boolean(report.budgetExhausted)}`);
+          log(`积压增量补扫: pending=${probeResult.pending} ingested=${report.ingested} facts=${report.facts} added=${report.added} budget=${report.dailyBudget?.messages}/${report.dailyBudget?.limit} exhausted=${Boolean(report.budgetExhausted)}`);
         }
       } catch (error) {
         const msg = String(error?.message ?? error);

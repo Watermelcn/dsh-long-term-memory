@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from memory_store import MemoryStore, make_backend, MODEL_DIR, DEFAULT_USER_ID  # noqa: E402
-from llm_client import extract_facts, llm_judge, llm_merge, last_llm_error, _SENSITIVE_RE  # noqa: E402
+from llm_client import extract_facts, llm_judge, llm_merge, last_llm_error, last_llm_error_code, _SENSITIVE_RE, _PERSONAL_PATH_RE  # noqa: E402
 
 DEFAULT_DB = Path(os.environ.get("MEMORY_DB_PATH", str(Path.home() / ".dsh" / "long-term-memory" / "memories.sqlite")))
 # 增量 watermark 状态文件（与 checkpoint.js 同口径，不再另起 ingest_state.json）
@@ -105,11 +105,11 @@ def _scope_user_id(args):
 def cmd_add(store, args):
     content = _text(args.get("content"))
     # H1：与抽取侧第 0 节共用同一敏感/隐私红线，显式「记住」例外不可覆盖。
-    # 只共用 _SENSITIVE_RE，不共用 _BLOCKED_IDENT_RE（后者仅拦任务特定绝对路径，
-    # 通用命令/版本标识在可跨项目复用经验中允许保留）。
-    if _blocked_by_sensitive(content):
+    # 只共用 _SENSITIVE_RE 与 _PERSONAL_PATH_RE（个人目录绝对路径），不共用
+    # _BLOCKED_IDENT_RE（通用命令/版本标识在可跨项目复用经验中允许保留）。
+    if _blocked_by_sensitive(content) or _PERSONAL_PATH_RE.search(content):
         return {"ok": False, "error": "SENSITIVE_CONTENT_BLOCKED", "action": "blocked",
-                "detail": "涉及密钥/凭据/会话 id/个人标识等敏感信息，禁止写入记忆；请只写不含原值的抽象规则。"}
+                "detail": "涉及密钥/凭据/会话 id/个人标识或个人目录绝对路径，禁止写入记忆；请只写不含原值的抽象规则。"}
     valid_kinds = ("preference", "convention", "pending", "project", "lesson", "decision", "profile_fact")
     kind = args.get("kind") or "project"
     if kind not in valid_kinds:
@@ -341,14 +341,16 @@ def cmd_ingest(store, args):
     """
     messages = args.get("messages") if isinstance(args.get("messages"), list) else []
     if not messages:
-        return {"ok": True, "extracted": 0, "added": 0, "note": "无新消息"}
+        return {"ok": True, "extracted": 0, "added": 0, "attemptedBatches": 0,
+                "llmError": None, "note": "无新消息"}
     store.judge = llm_judge  # 模糊地带用 LLM 判定，替代保守 judge
     facts = extract_facts(messages)
     llm_error = last_llm_error()
     if llm_error:
         # 桥接/模型异常时报告失败：Node 侧不推进 watermark、不消耗预算、计入 failures。
-        return {"ok": False, "error": "LLM_UNAVAILABLE", "llmOk": False,
-                "llmError": llm_error, "extracted": 0, "added": 0}
+        error_code = last_llm_error_code() or "LLM_UNAVAILABLE"
+        return {"ok": False, "error": error_code, "llmOk": False,
+                "llmError": llm_error, "extracted": 0, "added": 0, "attemptedBatches": 1}
     added, results = 0, []
     for f in facts:
         r = store.add(
@@ -357,12 +359,13 @@ def cmd_ingest(store, args):
             user_id=args.get("user_id") or "default",
             agent_id=args.get("agent_id"),
             metadata={"source": "ingest"},
+            touch_on_duplicate=False,
         )
         if r.action == "added":
             added += 1
         results.append({"content": f["content"], "kind": f["kind"], "action": r.action})
     return {"ok": True, "llmOk": True, "llmError": None,
-            "extracted": len(facts), "added": added, "facts": results}
+            "extracted": len(facts), "added": added, "attemptedBatches": 1, "facts": results}
 
 
 def cmd_recheck(store, args):

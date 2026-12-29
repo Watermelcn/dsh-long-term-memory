@@ -1,6 +1,7 @@
 /**
  * checkpoint 调度器单元测试：用假的 zstd 日志 + mock ingestFn，不花 LLM 钱。
- * 验证：首次只取尾部、增量只取新消息、watermark 持久化、失败可重试、每轮预算。
+ * 验证：首次从 seq1 正序补齐、用户+助手均纳入、增量只取新消息、watermark 持久化、
+ *       失败可重试、每轮预算、以及与补扫共用同一每日预算账本。
  */
 import { zstdCompressSync } from 'node:zlib';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
@@ -38,23 +39,27 @@ try {
   check('findSessionLogs 找到日志', findSessionLogs(root).length === 1);
   check('user/assistant 角色正确', parsed.messages[0].role === 'user' && parsed.messages[1].role === 'assistant');
 
-  const config = { dbPath, checkpointBatchSize: 2, maxSessionsPerRun: 3 };
+  const config = { dbPath, checkpointBatchSize: 2, maxSessionsPerRun: 3, checkpointBackfillDailyBudget: 10 };
   let captured = null;
   let r = await runCheckpoint(config, async (msgs, key) => {
     captured = { msgs, key };
     return { extracted: 1, added: 1 };
   }, { root });
   check('首次 ingested=1', r.ingested === 1);
-  check('首次只取最后 2 条', captured.msgs.length === 2, JSON.stringify(captured.msgs));
-  check('首次取的是 seq2,seq3', captured.msgs[0].text === '回复' && captured.msgs[1].text === '第三条');
+  check('首次从编号 1 正序取 2 条', captured.msgs.length === 2, JSON.stringify(captured.msgs));
+  check('首次取的是 seq1,seq2（用户+助手）', captured.msgs[0].text === '第一条' && captured.msgs[1].text === '回复', JSON.stringify(captured.msgs));
   check('首次 added 累计正确', r.added === 1);
   const stateFile = join(root, 'db', 'checkpoint_state.json');
   check('state 文件已写', existsSync(stateFile));
   const state = JSON.parse(readFileSync(stateFile, 'utf8'));
-  check('watermark=3', Object.values(state)[0] === 3, JSON.stringify(state));
+  check('watermark=2（截断不推进到未摄入位置）', Object.values(state)[0] === 2, JSON.stringify(state));
+  check('实时通道计入共用预算 2 条 / 1 批', r.dailyBudget.messages === 2 && r.dailyBudget.batches === 1, JSON.stringify(r.dailyBudget));
 
-  r = await runCheckpoint(config, async () => { throw new Error('不该被调用'); }, { root });
-  check('无新消息 ingested=0', r.ingested === 0);
+  r = await runCheckpoint(config, async () => { return { extracted: 1, added: 1 }; }, { root });
+  check('第二轮继续从 seq3 取 1 条', r.ingested === 1, JSON.stringify(r));
+  const state1b = JSON.parse(readFileSync(stateFile, 'utf8'));
+  check('watermark=3', Object.values(state1b)[0] === 3, JSON.stringify(state1b));
+  check('共用预算累计 3 条 / 2 批', r.dailyBudget.messages === 3 && r.dailyBudget.batches === 2, JSON.stringify(r.dailyBudget));
 
   writeLog([
     userMsg(1, '第一条'), asstMsg(2, '回复'), userMsg(3, '第三条'),
@@ -63,7 +68,7 @@ try {
   captured = null;
   r = await runCheckpoint(config, async (msgs) => { captured = msgs; return { extracted: 0, added: 0 }; }, { root });
   check('增量 ingested=1', r.ingested === 1);
-  check('增量只取 seq4,seq5', captured.length === 2 && captured[0].text === '新消息A' && captured[1].text === '新消息B', JSON.stringify(captured));
+  check('增量取新消息 seq4,seq5', captured.length === 2 && captured[0].text === '新消息A' && captured[1].text === '新消息B', JSON.stringify(captured));
   const state2 = JSON.parse(readFileSync(stateFile, 'utf8'));
   check('增量后 watermark=5', Object.values(state2)[0] === 5, JSON.stringify(state2));
 
@@ -71,10 +76,13 @@ try {
     userMsg(1, '第一条'), asstMsg(2, '回复'), userMsg(3, '第三条'),
     userMsg(4, '新消息A'), asstMsg(5, '新消息B'), userMsg(6, '失败这条'),
   ]);
+  const budgetBeforeFail = JSON.parse(readFileSync(join(root, 'db', 'checkpoint_backfill_state.json'), 'utf8')).budget.messages;
   r = await runCheckpoint(config, async () => ({ error: '模拟 LLM 失败' }), { root });
   check('失败时 skipped=1', r.skipped === 1);
   const state3 = JSON.parse(readFileSync(stateFile, 'utf8'));
   check('失败后 watermark 不变(仍=5)', Object.values(state3)[0] === 5, JSON.stringify(state3));
+  const budgetAfterFail = JSON.parse(readFileSync(join(root, 'db', 'checkpoint_backfill_state.json'), 'utf8')).budget.messages;
+  check('失败不消耗每日预算', budgetBeforeFail === budgetAfterFail, `${budgetBeforeFail} -> ${budgetAfterFail}`);
   captured = null;
   r = await runCheckpoint(config, async (msgs) => { captured = msgs; return { extracted: 1, added: 1 }; }, { root });
   check('重试 ingested=1', r.ingested === 1);
