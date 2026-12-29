@@ -2,6 +2,13 @@
 
 本文件由 commit-and-tag-version 自动生成，请勿手工编辑。
 
+## [1.4.1](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.4.0...v1.4.1) (2026-12-29)
+
+### 🐛 修复
+
+* merge 与 recheck 继承永久 strong 并保持 CLI JSON 协议 ([a5b792a](https://github.com/Watermelcn/dsh-long-term-memory/commit/a5b792a5ee5daf2d2d7b3f5e3b18267c25022531))
+* 剥离注入上下文并收紧记忆抽取规则 ([89e2c48](https://github.com/Watermelcn/dsh-long-term-memory/commit/89e2c4845f23ef7bba5722a655b1974746285613))
+
 ## [1.4.0](https://github.com/Watermelcn/dsh-long-term-memory/compare/v1.3.1...v1.4.0) (2026-12-29)
 
 ### ✨ 新功能
