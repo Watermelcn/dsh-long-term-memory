@@ -94,6 +94,12 @@ License: [MIT](./LICENSE) — Copyright (c) 2026 Watermelcn.
 | `host`（默认） | 复用 DSH 自身的模型订阅（默认 hy4flash）。插件用 `ctx.get("llm")` 调用，Python 子进程回调宿主本地桥接路由（随机 token 鉴权），**无需任何额外 API key**。模型 id 由 `llmModel` 配置。 | 无（用 DSH 已有订阅） |
 | `custom` | 用户自带服务，支持 `openai`（`chat/completions`，Bearer）适用 DeepSeek / OpenAI / Azure / vLLM / 本地 Ollama，以及 `anthropic`（`/v1/messages`，x-api-key + anthropic-version）适用 Anthropic / MiniMax 等兼容端点。 | 你自己的 key |
 
+`host` 通道的模型由用户在详情页「插件 LLM 模型」下拉里选择：选项与宿主会话 LLM 选择器同源，
+来自 `ctx.llm.listModels("workbuddy")`；保存时后端用 `ctx.llm.isModelInCatalog` 校验，
+只接受目录内真实存在的 id，不会随宿主默认模型自动切换，也不扩大桥接路由可用的模型集合。
+桥接路由不采信请求体里的 `model`，只用当前 `llmModel`；配置原地更新后立即生效，无需重载插件。
+不同模型的计费倍率不同，切换由用户显式选择并自行确认。
+
 `custom` 用法（key 本体**不写进配置、不进日志**，只写引用名）：
 
 ```yaml
@@ -141,7 +147,7 @@ apiKeyEnv: MINIMAX_API_KEY
 | `checkpointIntervalMinutes` | `30` | 定时兜底周期 |
 | `checkpointDebounceSeconds` | `20` | turn/end 后合并触发延迟 |
 | `llmBackend` | `host` | `host`（默认，宿主桥接无需 key）/ `custom`（用户自带服务） |
-| `llmModel` | `hy4flash` | `host` 通道模型 id；`custom` 下改为该服务的模型（如 `deepseek-chat`） |
+| `llmModel` | `hy4flash` | `host` 通道模型 id（详情页下拉可选，只接受宿主目录内 id）；`custom` 下改为该服务的模型（如 `deepseek-chat`） |
 | `llmBaseUrl` | 空 | 仅 `custom`：API 基址（`openai` 拼 `/chat/completions`，`anthropic` 拼 `/v1/messages`） |
 | `llmApiFormat` | `openai` | 仅 `custom`：`openai` 或 `anthropic` |
 | `apiKeyEnv` | 空 | 仅 `custom`：API key 所在环境变量名（不写 key 本体） |

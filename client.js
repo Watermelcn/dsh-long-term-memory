@@ -3,7 +3,8 @@
  *
  * Registers a `plugins.bundle.config` panel in the plugin's detail page
  * (左侧栏 → 插件 → 跨会话长期记忆). The panel reads state and toggles
- * autoIngest through the Host route `/plugins/long-term-memory/status`.
+ * autoIngest and selects the memory LLM through the Host route
+ * `/plugins/long-term-memory/status`.
  * Configuration is saved by the Host via ctx.configEditor (never by writing
  * cordis.patch.yml directly from here).
  *
@@ -43,6 +44,9 @@ window.__ModuleLoader__.load({
         permanent: '永久记忆 / 上限',
         permanentLimit: '永久记忆上限',
         permanentLimitHint: '达到上限后不再新增永久记忆。',
+        llmModel: '插件 LLM 模型',
+        llmModelHint: '只列宿主订阅通道的可用模型；切换会改变记忆抽取/判定所用模型与计费倍率，需自行确认。',
+        llmModelEmpty: '宿主模型目录暂不可用，请稍后重试',
         rulesTitle: '使用规则（AGENTS.md）',
         rulesHint: '写入检索规则，让 agent 按需调用记忆。',
         rulesInstalled: '已安装',
@@ -107,6 +111,9 @@ window.__ModuleLoader__.load({
         permanent: 'Permanent / limit',
         permanentLimit: 'Permanent memory limit',
         permanentLimitHint: 'No new permanent memories are added once the limit is reached.',
+        llmModel: 'Memory LLM model',
+        llmModelHint: 'Lists models from the host subscription channel only; switching changes the model used for extraction and its credit multiplier.',
+        llmModelEmpty: 'Host model catalog unavailable; retry later',
         rulesTitle: 'Usage rules (AGENTS.md)',
         rulesHint: 'Writes retrieval rules so the agent searches memory on demand.',
         rulesInstalled: 'Installed',
@@ -116,6 +123,14 @@ window.__ModuleLoader__.load({
         rulesSaving: 'Installing…',
         rulesSaved: 'Rules written to AGENTS.md',
         permanentWarning: 'Permanent memory warning',
+        diagTitle: 'Ingest diagnostics',
+        diagIdle: 'No recent run (stale)',
+        diagStatus: 'Status',
+        diagAttempts: 'Ingest attempts',
+        diagLastError: 'Last error code',
+        diagLastIngest: 'Last ingest',
+        diagBackfill: 'Backfill',
+        diagFailedKeys: 'Failed sessions',
         manageTitle: 'Memory manager',
         manageHint: 'Active memories; deletion asks for confirmation and can be rolled back.',
         snapTitle: 'Snapshot rollback',
@@ -280,6 +295,35 @@ window.__ModuleLoader__.load({
           })
       }
 
+      // 用户自选插件 LLM：只提交一个 id，由后端按宿主模型目录校验后写 profile。
+      const setLlmModel = (value) => {
+        const options = Array.isArray(state.payload?.llmModels) ? state.payload.llmModels : []
+        if (!options.some((o) => o && o.id === value)) return
+        if (value === state.payload?.llmModel) return
+        const seq = ++seqRef.current
+        setState((s) => ({ ...s, llmModelSaving: true, llmModelSaved: false, llmModelError: null }))
+        requestJson(ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ llmModel: value }),
+        })
+          .then((result) => {
+            if (seq !== seqRef.current) return
+            if (result.ok) {
+              setState((s) => ({ ...s, llmModelSaving: false, llmModelSaved: true,
+                payload: { ...(s.payload || {}), llmModel: result.llmModel } }))
+              scheduleRefresh(1500)
+            } else {
+              setState((s) => ({ ...s, llmModelSaving: false,
+                llmModelError: result.error || t('saveFailed') }))
+            }
+          })
+          .catch((error) => {
+            if (seq !== seqRef.current) return
+            setState((s) => ({ ...s, llmModelSaving: false, llmModelError: String(error) }))
+          })
+      }
+
       const installRules = () => {
         const seq = ++seqRef.current
         setState((s) => ({ ...s, rulesSaving: true }))
@@ -389,6 +433,7 @@ window.__ModuleLoader__.load({
       }
 
       const on = Boolean(payload.autoIngest)
+      const modelOptions = Array.isArray(payload.llmModels) ? payload.llmModels : []
       return h('div', {
         style: {
           boxSizing: 'border-box', width: '100%', padding: '4px 0', fontSize: '13px',
@@ -424,6 +469,37 @@ window.__ModuleLoader__.load({
           color: on ? '#fff' : token('text-primary', 'inherit'),
         },
       }, state.saving ? t('saving') : (on ? t('on') : t('off')))),
+
+      // 用户自选插件 LLM（与宿主会话 LLM 选择器同源的目录）
+      h('div', {
+        style: {
+          border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.22)'),
+          borderRadius: '10px', padding: '12px 14px',
+          background: token('bg-elevated', 'transparent'),
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '14px',
+        },
+      },
+      h('div', { style: { flex: '1 1 auto' } },
+        h('div', { style: { fontWeight: '600', marginBottom: '4px' } }, t('llmModel')),
+        h('div', { style: { ...HINT, color: token('text-tertiary', 'inherit') } }, t('llmModelHint')),
+        state.llmModelError ? h('div', { style: { ...HINT, color: token('text-danger', '#CE5A5A'), marginTop: '4px' } }, state.llmModelError) : null,
+        state.llmModelSaved ? h('div', { style: { ...HINT, color: token('text-success', '#3FA46A'), marginTop: '4px' } }, t('saved')) : null),
+      h('select', {
+        value: String(payload.llmModel ?? ''),
+        disabled: Boolean(state.llmModelSaving) || modelOptions.length === 0,
+        onChange: (e) => setLlmModel(e.target.value),
+        style: {
+          flex: '0 0 auto', maxWidth: '260px', font: 'inherit',
+          cursor: state.llmModelSaving ? 'default' : 'pointer',
+          padding: '6px 10px', borderRadius: '8px',
+          border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.3)'),
+          background: token('bg-elevated', 'transparent'),
+          color: token('text-primary', 'inherit'),
+        },
+      }, modelOptions.length === 0
+        ? [h('option', { key: 'empty', value: String(payload.llmModel ?? '') }, t('llmModelEmpty'))]
+        : modelOptions.map((o) => h('option', { key: o.id, value: o.id },
+            o.name + ' (' + o.id + ')' + (o.badge ? ' · ' + o.badge : ''))))),
 
       // 永久记忆上限（50/100/200 三档）
       h('div', {
@@ -461,6 +537,35 @@ window.__ModuleLoader__.load({
         h(Stat, { label: t('hitsAdopted'), value: `${payload.hits?.adopted ?? 0} / ${payload.activeCount ?? 0}` }),
         h(Stat, { label: t('hitsTotal'), value: String(payload.hits?.totalHits ?? 0) }),
         h(Stat, { label: t('permanent'), value: `${payload.permanentCount ?? 0} / ${payload.permanentLimit ?? 50}` })),
+
+      // 持久化诊断（阶段99）：早退/解压失败/LLM 失败统一可读，陈旧 lastTick 不显示成功态
+      (() => {
+        const lastTick = payload.lastTick || null;
+        const a = payload.lastAttempt || null;
+        const bf = payload.lastBackfill || null;
+        const stale = !lastTick?.at || (Date.now() - lastTick.at > 5 * 60 * 1000);
+        const status = stale
+          ? (a?.reason ? t('diagIdle') + ' (' + String(a.reason) + ')' : t('diagIdle'))
+          : String(lastTick.status || 'unknown');
+        const errCode = a?.errorCode || lastTick?.error || '—';
+        const failedCount = Object.keys(payload.failed || {}).length;
+        return h('div', {
+          style: {
+            ...HINT,
+            border: '1px solid ' + token('border-base', 'rgba(127,127,127,0.22)'),
+            borderRadius: '8px', padding: '8px 12px',
+            display: 'flex', gap: '20px', flexWrap: 'wrap',
+            color: stale || a?.status === 'error' ? token('text-danger', '#CE5A5A') : token('text-secondary', 'inherit'),
+          },
+        },
+          h('span', null, t('diagTitle') + ' · ' + status),
+          h('span', null, t('diagAttempts') + ': ' + String(a?.attempts ?? 0)),
+          h('span', null, t('diagLastError') + ': ' + String(errCode)),
+          h('span', null, t('diagLastIngest') + ': ' + clock(payload.lastIngestAt)),
+          h('span', null, t('diagBackfill') + ': ' + String(bf?.status ?? '—') + (bf?.failures ? ' (' + bf.failures + ')' : '')),
+          h('span', null, t('diagFailedKeys') + ': ' + String(failedCount)),
+          a?.at ? h('span', null, clock(a.at)) : null);
+      })(),
 
       // 永久记忆上限提醒
       payload.warning ? h('div', {

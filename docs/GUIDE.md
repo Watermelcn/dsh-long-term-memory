@@ -57,14 +57,15 @@ strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 
   + `confirm:true`，route 独立校验 ID 格式（与删除同口径）与二次确认，非法输入 400 拒绝。
 - 开关默认 `true`；开启后「抽取事实/模糊判定」会调用 LLM（默认走 DSH 宿主桥接，
   也可配自带 API key），产生费用；可在详情页一键关闭。
-- 积压增量补扫：最后一次活动满 `checkpointBackfillIdleSeconds`（默认 180 秒）后触发，
+- 积压全量补扫：最后一次活动满 `checkpointBackfillIdleSeconds`（默认 180 秒）后触发，
   持续空闲则每 `idleSecs` 复查一轮（有新活动会清除重建计时，无相位漂移），
-  按 UTC 日历日消耗 `checkpointBackfillDailyBudget`（默认 4000 条/日）预算，
+  与实时通道**共用** `checkpointBackfillDailyBudget`（默认 4000 条/日，UTC 日历日）预算，
   每轮最多 `checkpointBackfillSessions`（默认 5）个会话 × `checkpointBatchSize` 条。
-  **仅追平积压增量**：首次见到某会话只取尾部 `checkpointBatchSize` 条并把 watermark
-  推到当前位置，历史前部不回填（避免一次性巨额 LLM 账单）；按日志 mtime 正序、最旧优先。
+  **从编号 1 正序补齐**：实时通道与补扫都从会话首条开始按 seq 正序推进 watermark，
+  用户陈述与助手总结均纳入抽取（工具输出不在日志内）；预算截断时 watermark 停在已摄入
+  的最后一条 seq，不跳过未摄入部分；补扫按日志 mtime 正序、最旧优先，实时通道按 mtime 倒序。
   详情页状态接口的 `lastBackfill` 返回上次补扫结果与跳过原因（`no-pending`/
-  `running`/`budget-exhausted`/`disabled`/`probe-error`），便于区分「未触发」与「调用失败」。
+   `running`/`budget-exhausted`/`disabled`/`probe-error`），便于区分「未触发」与「调用失败」。
 
 ## 配置（bundle config）
 
@@ -82,8 +83,8 @@ strong（`expires_at IS NULL`，无 TTL）；过时或超上限降级的 strong 
 | `modelPath` | 自动探测 | bge-m3 ONNX 模型目录 |
 | `checkpointBatchSize` / `maxSessionsPerRun` | `40` / `3` | 每轮抽取成本上限 |
 | `checkpointIntervalMinutes` / `checkpointDebounceSeconds` | `30` / `20` | 定时兜底 / 触发合并延迟 |
-| `checkpointBackfillIdleSeconds` / `checkpointBackfillSessions` / `checkpointBackfillDailyBudget` | `180` / `5` / `4000` | 活动后单次延时 / 每轮最多会话数 / 每日补扫条数预算（UTC 日界） |
-| `llmBackend` / `llmModel` | `host` / `hy4flash` | `host`=宿主桥接（无需 key）；`custom`=自带服务 |
+| `checkpointBackfillIdleSeconds` / `checkpointBackfillSessions` / `checkpointBackfillDailyBudget` | `180` / `5` / `4000` | 活动后单次延时 / 每轮最多会话数 / 实时与补扫共用的每日条数预算（UTC 日界） |
+| `llmBackend` / `llmModel` | `host` / `hy4flash` | `host`=宿主桥接（无需 key），模型由详情页下拉从宿主目录选择、不跟随宿主默认自动切换；`custom`=自带服务 |
 | `llmBaseUrl` / `llmApiFormat` | 空 / `openai` | 仅 custom：基址与格式（`openai` / `anthropic`） |
 | `apiKeyEnv` / `apiKeyCred` | 空 | 仅 custom：key 的环境变量名或凭据文件键名（不写 key 本体） |
 | `similarThreshold` / `fuzzyLow` | `0.85` / `0.75` | 去重分档：`>0.85` 判重复；`[0.75,0.85]` 调 LLM 判定；`<0.75` 新增 |
